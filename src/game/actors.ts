@@ -219,7 +219,7 @@ export function makeBuilding(kind: BuildId): THREE.Group {
       st.scale(1.2, 0.75, 1);
       st.rotateY(a * 2);
       st.translate(Math.cos(a) * 0.74, 0.12, Math.sin(a) * 0.74);
-      P.push(["rock", st, 0.8]);
+      P.push(["stone", st, 0.8]);
     }
     for (let i = 0; i < 5; i++) {
       const log = new THREE.CylinderGeometry(0.07, 0.09, 1.0, 7);

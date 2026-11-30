@@ -68,6 +68,8 @@ function pineCrown(lod: 0 | 1): THREE.BufferGeometry {
     const h = (lod === 0 ? 1.9 : 3.2) * (1 - t * 0.35);
     const y = 2.0 + t * 5.6;
     const g = new THREE.ConeGeometry(r, h, lod === 0 ? 14 : 8, lod === 0 ? 3 : 1, true);
+    const uv = g.attributes.uv as THREE.BufferAttribute;
+    for (let k = 0; k < uv.count; k++) uv.setXY(k, uv.getX(k) * Math.max(2, r * 6), uv.getY(k) * Math.max(1, h * 1.6));
     if (lod === 0) jitter(g, 0.22, i * 3.7, 0.06);
     g.translate(0, y + h / 2, 0);
     parts.push(clean(g));
@@ -123,7 +125,10 @@ function leafBlobs(tips: THREE.Vector3[], size: number, lod: 0 | 1, seed: number
   const parts: THREE.BufferGeometry[] = [];
   const pick = lod === 0 ? tips : tips.filter((_, i) => i % 3 === 0);
   for (const t of pick) {
-    const g = new THREE.IcosahedronGeometry(size * (0.75 + rnd() * 0.5) * (lod === 0 ? 1 : 1.5), lod === 0 ? 1 : 0);
+    const g = new THREE.IcosahedronGeometry(size * (0.75 + rnd() * 0.5) * (lod === 0 ? 1 : 1.5), lod === 0 ? 2 : 0);
+    // Leaf texture at real leaf scale (~10 cm), not one tile per blob.
+    const uv = g.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * size * 5, uv.getY(i) * size * 3);
     const p = g.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < p.count; i++) {
       const k = 1 + (rnd() - 0.5) * 0.35;

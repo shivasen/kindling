@@ -86,6 +86,9 @@ import { SHADOW_RANGE, SHADOW_SIZE } from "./gfx/quality";
 import { TexGen } from "./gfx/texgen";
 import { Terrain, WATER_LEVEL } from "./gfx/terrain";
 import { initMats, matVC } from "./mats";
+import { Particles, type Emitter } from "./gfx/particles";
+import { atmo } from "./gfx/atmosphere";
+import { rayAabb } from "./world";
 
 installAtmosphere();
 
@@ -121,7 +124,6 @@ type Vehicle = {
 type SurvivorAnim = { rig: Character; vx: number; vz: number; work: boolean; aimT: number };
 
 type Spit = { mesh: THREE.Mesh; vx: number; vy: number; vz: number; live: boolean; dmg: number };
-type Tracer = { line: THREE.Line; t: number };
 type Interact = { label: string; key: string; run: () => void } | null;
 
 type SaveV3 = {
@@ -319,14 +321,11 @@ export class Game {
   private muzzleV = new THREE.Vector3();
   private groundFn = (x: number, z: number) => this.terrain.heightAt(x, z);
   private fireLight: THREE.PointLight;
-  private bits: THREE.Mesh[] = [];
-  private bitT: number[] = [];
-  private bitV: THREE.Vector3[] = [];
-  private chips: THREE.Mesh[] = [];
-  private chipT: number[] = [];
-  private chipV: THREE.Vector3[] = [];
   private spits: Spit[] = [];
-  private tracers: Tracer[] = [];
+  private fx!: Particles;
+  private worldEmitters: Emitter[] = [];
+  private buildEmitters = new Map<Structure, Emitter[]>();
+  private stepDustT = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -392,42 +391,16 @@ export class Game {
     this.fireLight.shadow.camera.far = 26;
     this.scene.add(this.fireLight);
 
-    const bitGeo = new THREE.SphereGeometry(0.05, 5, 4);
-    const bitMat = new THREE.MeshStandardMaterial({ color: 0x8a2020, roughness: 0.5, emissive: 0x4a0000, emissiveIntensity: 0.4 });
-    for (let i = 0; i < 48; i++) {
-      const b = new THREE.Mesh(bitGeo, bitMat);
-      b.visible = false;
-      this.scene.add(b);
-      this.bits.push(b);
-      this.bitT.push(0);
-      this.bitV.push(new THREE.Vector3());
-    }
-    const chipGeo = new THREE.BoxGeometry(0.12, 0.05, 0.08);
-    const chipMat = new THREE.MeshStandardMaterial({ color: 0x8a6a42, roughness: 0.9 });
-    for (let i = 0; i < 32; i++) {
-      const c = new THREE.Mesh(chipGeo, chipMat);
-      c.visible = false;
-      this.scene.add(c);
-      this.chips.push(c);
-      this.chipT.push(0);
-      this.chipV.push(new THREE.Vector3());
-    }
-    const spitGeo = new THREE.SphereGeometry(0.16, 8, 6);
-    const spitMat = new THREE.MeshBasicMaterial({ color: 0x9adf4a });
+    this.fx = new Particles(this.groundFn);
+    this.scene.add(this.fx.group);
+    this.spawnWorldEmitters();
+    const spitGeo = new THREE.SphereGeometry(0.13, 10, 8);
+    const spitMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.7, 1.6, 0.25), toneMapped: false });
     for (let i = 0; i < 12; i++) {
       const m = new THREE.Mesh(spitGeo, spitMat);
       m.visible = false;
       this.scene.add(m);
       this.spits.push({ mesh: m, vx: 0, vy: 0, vz: 0, live: false, dmg: 0 });
-    }
-    const tracerMat = new THREE.LineBasicMaterial({ color: 0xffd8a0, transparent: true, opacity: 0.85 });
-    for (let i = 0; i < 16; i++) {
-      const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
-      const line = new THREE.Line(g, tracerMat.clone());
-      line.visible = false;
-      line.frustumCulled = false;
-      this.scene.add(line);
-      this.tracers.push({ line, t: 0 });
     }
 
     this.ghost = new THREE.Group();
@@ -516,6 +489,7 @@ export class Game {
     this.input.dispose();
     this.audio.dispose();
     this.world.dispose();
+    this.fx.dispose();
     this.terrain.dispose();
     this.texgen.dispose();
     this.post.dispose();
@@ -741,6 +715,7 @@ export class Game {
     this.world.dispose();
     this.seed = seed;
     this.world = buildWorld(this.scene, seed, this.worldCtx());
+    this.spawnWorldEmitters();
     this.staticLootCount = this.world.loots.length;
     this.applySettings(this.settings);
     this.makeVehicles();
@@ -751,8 +726,13 @@ export class Game {
     this.zombies = [];
     for (const s of this.survivors) disposeGroup(s.group);
     this.survivors = [];
-    for (const b of this.builds) disposeGroup(b.group);
+    for (const b of this.builds) {
+      disposeGroup(b.group);
+      for (const e of this.buildEmitters.get(b) ?? []) this.fx.removeEmitter(e);
+    }
+    this.buildEmitters.clear();
     this.builds = [];
+    this.fx.clear();
     this.hearth = null;
     for (const s of this.spits) {
       s.live = false;
@@ -1028,6 +1008,7 @@ export class Game {
     };
     this.builds.push(st);
     if (kind === "hearth") this.hearth = st;
+    this.attachEmitters(st);
     if (!free) {
       this.audio.build();
       this.stats.built++;
@@ -1041,6 +1022,8 @@ export class Game {
     if (i < 0) return;
     this.builds.splice(i, 1);
     disposeGroup(b.group);
+    for (const e of this.buildEmitters.get(b) ?? []) this.fx.removeEmitter(e);
+    this.buildEmitters.delete(b);
     if (b === this.hearth) this.hearth = null;
     if (destroyed) {
       this.debris(b.x, b.z, 14);
@@ -1443,6 +1426,11 @@ export class Game {
     this.bodyYaw += turn * Math.min(1, dt * 12);
     if (this.speed > 0.4) this.bob += dt * (sprint ? 12 : 8);
     this.audio.footsteps(dt, this.speed > 0.5 && this.grounded, sprint);
+    this.stepDustT -= dt;
+    if (sprint && this.grounded && this.stepDustT <= 0 && this.weather === 0) {
+      this.stepDustT = 0.3;
+      this.fx.dust(this.px - this.fwd.x * 0.3, this.pz - this.fwd.z * 0.3, 0.28);
+    }
     if (sprint) this.makeNoise(this.px, this.pz, 12);
     this.vy -= 22 * dt;
     if ((this.input.jumpBuf > 0 || this.input.just.has("Space") || pad?.jump) && this.grounded && this.stamina > 8) {
@@ -1703,7 +1691,10 @@ export class Game {
       new THREE.Vector3(this.px, this.py + 1.45, this.pz).addScaledVector(this.fwd, 0.6).addScaledVector(this.right, 0.25);
     let anyHit = false;
     let killed = false;
+    let headshot = false;
     const hitDmg = new Map<Zombie, number>();
+    const big = this.weapon === "shotgun" ? 1.6 : this.weapon === "rifle" ? 1.1 : 0.8;
+    this.fx.muzzle(muzzle.x, muzzle.y, muzzle.z, ray.direction.x, ray.direction.y, ray.direction.z, big);
     for (let p = 0; p < w.pellets; p++) {
       const dir = ray.direction.clone();
       if (spread > 0) {
@@ -1714,13 +1705,17 @@ export class Game {
         const realUp = new THREE.Vector3().crossVectors(side, dir).normalize();
         dir.addScaledVector(side, Math.cos(a) * r).addScaledVector(realUp, Math.sin(a) * r).normalize();
       }
+      // Bullets stop at walls, structures and the ground.
+      const wall = this.traceShot(ray.origin, dir, Math.max(0, camToPlayer - 0.2), camToPlayer + w.range);
       let best: Zombie | null = null;
       let bestT = Infinity;
+      let bestPy = 0;
       for (const z of this.zombies) {
         if (!z.alive || z.dying > 0) continue;
         const def = ZDEFS[z.kind];
         const t = this.tmp.set(z.x, z.y + def.h * 0.55, z.z).sub(ray.origin).dot(dir);
         if (t < camToPlayer - 0.3) continue;
+        if (wall && t > wall.t + def.r) continue;
         const px = ray.origin.x + dir.x * t;
         const py = ray.origin.y + dir.y * t;
         const pz = ray.origin.z + dir.z * t;
@@ -1732,6 +1727,7 @@ export class Game {
         if (t < bestT) {
           bestT = t;
           best = z;
+          bestPy = py;
         }
       }
       if (!best) {
@@ -1753,9 +1749,16 @@ export class Game {
         const def = ZDEFS[best.kind];
         const dist = Math.hypot(best.x - this.px, best.z - this.pz);
         const f = dist < w.range * 0.35 ? 1 : 1 - (1 - w.falloff) * ((dist - w.range * 0.35) / (w.range * 0.65));
-        hitDmg.set(best, (hitDmg.get(best) ?? 0) + w.dmg * f);
-        end.set(best.x, best.y + def.h * 0.55, best.z);
+        // Head zone: the top sixth of the body (crawlers are low and have no clean head shot).
+        const head = best.kind !== "crawler" && bestPy > best.y + def.h * 0.83;
+        const hm = head ? (best.kind === "armored" ? 1.25 : 2.2) : 1;
+        if (head) headshot = true;
+        hitDmg.set(best, (hitDmg.get(best) ?? 0) + w.dmg * f * hm);
+        end.set(best.x, best.y + def.h * (head ? 0.9 : 0.55), best.z);
         anyHit = true;
+      } else if (wall) {
+        end.copy(wall.p);
+        this.fx.impact(wall.p.x, wall.p.y, wall.p.z, wall.n.x, wall.n.y, wall.n.z, wall.metal);
       } else {
         end.copy(ray.origin).addScaledVector(dir, camToPlayer + w.range);
       }
@@ -1772,7 +1775,7 @@ export class Game {
       }
     }
     if (anyHit) {
-      this.hitT = 0.12;
+      this.hitT = headshot ? 0.2 : 0.12;
       this.audio.hit(killed);
     }
   }
@@ -1827,7 +1830,7 @@ export class Game {
       z.alert = Math.max(z.alert, 10);
       z.raid = z.raid && Math.hypot(z.x - this.px, z.z - this.pz) > 30;
     }
-    this.spray(z.x, z.y + def.h * 0.6, z.z, dmg > 40 ? 6 : 3);
+    this.spray(z.x, z.y + def.h * 0.6, z.z, dmg > 40 ? 7 : 4, fromX, fromZ);
     if (z.hp <= 0) {
       this.killZ(z, byPlayer, fromX, fromZ);
       return true;
@@ -2013,8 +2016,10 @@ export class Game {
     for (const z of live) {
       if (!z.alive) continue;
       if (z.dying > 0) {
+        const before = z.dying;
         z.dying -= dt;
         z.vx = z.vz = 0;
+        if (before > 8.2 && z.dying <= 8.2) this.fx.dust(z.x, z.z, z.kind === "brute" ? 1.6 : 0.9);
         if (z.dying <= 0) {
           z.alive = false;
           z.group.visible = false;
@@ -2285,6 +2290,7 @@ export class Game {
       p.x += s.vx * dt;
       p.y += s.vy * dt;
       p.z += s.vz * dt;
+      this.fx.acid(p.x, p.y, p.z, false);
       let done = p.y <= this.groundY(p.x, p.z) + 0.05;
       if (!done && Math.hypot(p.x - this.px, p.z - this.pz) < 0.9 && p.y < this.py + 2) {
         this.hurtPlayer(s.dmg, null, p.x - s.vx, p.z - s.vz);
@@ -2310,7 +2316,7 @@ export class Game {
       if (done) {
         s.live = false;
         s.mesh.visible = false;
-        this.spray(p.x, Math.max(0.2, p.y), p.z, 3);
+        this.fx.acid(p.x, Math.max(this.groundY(p.x, p.z), p.y), p.z, true);
       }
     }
   }
@@ -3104,77 +3110,23 @@ export class Game {
     return (dx * this.right.x + dz * this.right.z) / d;
   }
 
-  private spray(x: number, y: number, z: number, n: number): void {
-    for (let k = 0; k < n; k++) {
-      const i = this.bitT.findIndex((t) => t <= 0);
-      if (i < 0) break;
-      const b = this.bits[i]!;
-      b.position.set(x + (this.rng() - 0.5) * 0.3, y + this.rng() * 0.3, z + (this.rng() - 0.5) * 0.3);
-      b.scale.setScalar(0.7 + this.rng());
-      b.visible = true;
-      this.bitT[i] = 0.5;
-      this.bitV[i]!.set((this.rng() - 0.5) * 3, 1.5 + this.rng() * 2.5, (this.rng() - 0.5) * 3);
-    }
+  /** Blood from a hit; `fromX/Z` is where the blow came from so the spray carries on through. */
+  private spray(x: number, y: number, z: number, n: number, fromX = x - 1, fromZ = z): void {
+    const dx = x - fromX;
+    const dz = z - fromZ;
+    const d = Math.max(1e-3, Math.hypot(dx, dz));
+    this.fx.blood(x, y, z, dx / d, dz / d, Math.min(1.6, n / 5));
   }
 
   private debris(x: number, z: number, n: number): void {
-    for (let k = 0; k < n; k++) {
-      const i = this.chipT.findIndex((t) => t <= 0);
-      if (i < 0) break;
-      const c = this.chips[i]!;
-      c.position.set(x + (this.rng() - 0.5) * 1.2, this.groundY(x, z) + 0.6 + this.rng() * 1.2, z + (this.rng() - 0.5) * 1.2);
-      c.rotation.set(this.rng() * 6, this.rng() * 6, 0);
-      c.visible = true;
-      this.chipT[i] = 0.8;
-      this.chipV[i]!.set((this.rng() - 0.5) * 4, 2 + this.rng() * 3, (this.rng() - 0.5) * 4);
-    }
+    this.fx.splinters(x, this.groundY(x, z) + 0.7, z, n >= 10);
   }
 
   private tracer(a: THREE.Vector3, b: THREE.Vector3): void {
-    const t = this.tracers.find((q) => q.t <= 0) ?? this.tracers[0]!;
-    const pos = t.line.geometry.attributes.position as THREE.BufferAttribute;
-    pos.setXYZ(0, a.x, a.y, a.z);
-    pos.setXYZ(1, b.x, b.y, b.z);
-    pos.needsUpdate = true;
-    t.line.visible = true;
-    t.t = 0.06;
+    this.fx.tracer(a.x, a.y, a.z, b.x, b.y, b.z);
   }
 
   private updateFx(dt: number): void {
-    for (let i = 0; i < this.bits.length; i++) {
-      if (this.bitT[i]! <= 0) continue;
-      this.bitT[i]! -= dt;
-      const b = this.bits[i]!;
-      const v = this.bitV[i]!;
-      v.y -= 14 * dt;
-      b.position.addScaledVector(v, dt);
-      const gb = this.groundY(b.position.x, b.position.z) + 0.03;
-      if (b.position.y < gb) {
-        b.position.y = gb;
-        v.set(0, 0, 0);
-      }
-      if (this.bitT[i]! <= 0) b.visible = false;
-    }
-    for (let i = 0; i < this.chips.length; i++) {
-      if (this.chipT[i]! <= 0) continue;
-      this.chipT[i]! -= dt;
-      const c = this.chips[i]!;
-      const v = this.chipV[i]!;
-      v.y -= 14 * dt;
-      c.position.addScaledVector(v, dt);
-      c.rotation.x += dt * 8;
-      const gc = this.groundY(c.position.x, c.position.z) + 0.03;
-      if (c.position.y < gc) {
-        c.position.y = gc;
-        v.multiplyScalar(0.3);
-      }
-      if (this.chipT[i]! <= 0) c.visible = false;
-    }
-    for (const t of this.tracers) {
-      if (t.t <= 0) continue;
-      t.t -= dt;
-      if (t.t <= 0) t.line.visible = false;
-    }
     for (const b of this.builds) {
       if (b.hitT > 0) {
         b.hitT -= dt;
@@ -3182,6 +3134,90 @@ export class Game {
         b.group.position.x = b.x + (this.rng() - 0.5) * k;
       } else if (b.group.position.x !== b.x) b.group.position.x = b.x;
     }
+  }
+
+  private spawnWorldEmitters(): void {
+    for (const e of this.worldEmitters) this.fx.removeEmitter(e);
+    this.worldEmitters = this.world.fires.map((p) => this.fx.addEmitter("fire", p, 26, 0.62));
+  }
+
+  /** Fires, chimneys and exhausts that belong to a structure. */
+  private attachEmitters(st: Structure): void {
+    const list: Emitter[] = [];
+    const gy = st.group.position.y;
+    if (st.kind === "hearth") list.push(this.fx.addEmitter("fire", new THREE.Vector3(st.x, gy + 0.12, st.z), 60, 1.15));
+    if (st.kind === "kitchen") {
+      const def = BUILDINGS.kitchen;
+      const c = Math.cos(st.yaw);
+      const sn = Math.sin(st.yaw);
+      const lx = -def.w * 0.25;
+      const lz = -def.d * 0.3;
+      list.push(this.fx.addEmitter("chimney", new THREE.Vector3(st.x + lx * c + lz * sn, gy + def.h + 1.1, st.z - lx * sn + lz * c), 3, 0.8));
+    }
+    if (st.kind === "generator") {
+      const def = BUILDINGS.generator;
+      const c = Math.cos(st.yaw);
+      const sn = Math.sin(st.yaw);
+      const lx = def.w * 0.25;
+      const lz = -def.d * 0.15;
+      list.push(this.fx.addEmitter("exhaust", new THREE.Vector3(st.x + lx * c + lz * sn, gy + 1.6, st.z - lx * sn + lz * c), 5, 0.6));
+    }
+    if (list.length) this.buildEmitters.set(st, list);
+  }
+
+  /**
+   * First solid thing a bullet meets along a ray: static colliders, structures or the ground.
+   * `t0` skips everything between the camera and the player.
+   */
+  private traceShot(o: THREE.Vector3, d: THREE.Vector3, t0: number, maxT: number): { t: number; p: THREE.Vector3; n: THREE.Vector3; metal: boolean } | null {
+    const ox = o.x + d.x * t0;
+    const oy = o.y + d.y * t0;
+    const oz = o.z + d.z * t0;
+    const span = maxT - t0;
+    let bestT = Infinity;
+    const n = new THREE.Vector3(0, 1, 0);
+    let metal = false;
+    const hc = this.world.grid.rayCast(ox, oy, oz, d.x, d.y, d.z, span);
+    if (hc) {
+      bestT = hc.t;
+      n.set(hc.nx, hc.ny, hc.nz);
+      metal = this.rng() < 0.25;
+    }
+    for (const b of this.builds) {
+      const def = BUILDINGS[b.kind];
+      if (def.passable) continue;
+      const box = { ...b.box, miny: b.group.position.y, maxy: b.group.position.y + def.h };
+      const h = rayAabb(ox, oy, oz, d.x, d.y, d.z, box, Math.min(span, bestT));
+      if (h && h.t < bestT) {
+        bestT = h.t;
+        n.set(h.nx, h.ny, h.nz);
+        metal = b.kind === "turret" || b.kind === "generator" || b.kind === "radio";
+      }
+    }
+    // Ground: march, then refine.
+    const step = 0.6;
+    let prevT = 0;
+    for (let t = 0; t < Math.min(span, bestT); t += step) {
+      const x = ox + d.x * t;
+      const y = oy + d.y * t;
+      const z = oz + d.z * t;
+      if (y < this.groundY(x, z)) {
+        let lo = prevT;
+        let hi = t;
+        for (let k = 0; k < 6; k++) {
+          const m = (lo + hi) / 2;
+          if (oy + d.y * m < this.groundY(ox + d.x * m, oz + d.z * m)) hi = m;
+          else lo = m;
+        }
+        bestT = hi;
+        this.terrain.normalAt(ox + d.x * hi, oz + d.z * hi, n);
+        metal = false;
+        break;
+      }
+      prevT = t;
+    }
+    if (!isFinite(bestT)) return null;
+    return { t: t0 + bestT, p: new THREE.Vector3(ox + d.x * bestT, oy + d.y * bestT, oz + d.z * bestT), n, metal };
   }
 
   // ───────────────────────────── Visuals ─────────────────────────────
@@ -3361,7 +3397,27 @@ export class Game {
       const f = 1 + Math.sin(this.time * 13) * 0.08 + Math.sin(this.time * 7.3) * 0.06;
       flame.scale.set(hearthK * f, hearthK * (f + 0.1), hearthK * f);
     }
-    this.fireLight.intensity = this.hearth ? (6 + Math.sin(this.time * 11) * 1.2) * hearthK : 0;
+    this.fireLight.intensity = this.hearth ? (6 + Math.sin(this.time * 11) * 1.2 + Math.sin(this.time * 23.7) * 0.6) * hearthK : 0;
+    if (flame) flame.visible = false;
+    if (this.hearth) {
+      const he = this.buildEmitters.get(this.hearth)?.[0];
+      if (he) {
+        he.rate = 18 + 52 * hearthK;
+        he.scale = 0.55 + 0.6 * hearthK;
+      }
+    }
+    for (const [b, list] of this.buildEmitters) {
+      if (b.kind === "generator") for (const e of list) e.on = this.power > 0;
+    }
+    {
+      const night = 1 - this.skySys.state.daylight;
+      const L = 0.16 + this.skySys.state.daylight * 0.95;
+      this.fx.setLight(L * 1.02, L, L * 0.97);
+      if (night > 0.6 && this.weather === 0 && this.phase !== "title") this.fx.fireflies(this.px, this.pz, 0.35 * night);
+      const ws = atmo.wind[2]! * 1.6;
+      const cp = this.camera.position;
+      this.fx.update(dt, this.camera, atmo.wind[0]! * ws, atmo.wind[1]! * ws, (p) => p.distanceToSquared(cp) < 120 * 120);
+    }
 
     if (this.phase === "title") {
       const t = this.titleT;

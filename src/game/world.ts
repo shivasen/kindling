@@ -84,6 +84,36 @@ export class ColliderGrid {
     }
     return out;
   }
+  /**
+   * Nearest collider hit by a 3D ray within maxT, or null. Returns distance and the face normal.
+   * Walks the grid cells along the ray so cost stays proportional to the distance travelled.
+   */
+  rayCast(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxT: number): { t: number; nx: number; ny: number; nz: number } | null {
+    const step = this.size * 0.5;
+    const steps = Math.ceil(maxT / step);
+    this.tick++;
+    let best: { t: number; nx: number; ny: number; nz: number } | null = null;
+    for (let i = 0; i <= steps; i++) {
+      const t = i * step;
+      if (best && t > best.t + this.size) break;
+      const x = ox + dx * t;
+      const z = oz + dz * t;
+      for (let cx = -1; cx <= 1; cx++) {
+        for (let cz = -1; cz <= 1; cz++) {
+          const arr = this.cells.get(this.key(Math.floor(x / this.size) + cx, Math.floor(z / this.size) + cz));
+          if (!arr) continue;
+          for (const b of arr) {
+            if (this.stamp.get(b) === this.tick) continue;
+            this.stamp.set(b, this.tick);
+            const h = rayAabb(ox, oy, oz, dx, dy, dz, b, maxT);
+            if (h && (!best || h.t < best.t)) best = h;
+          }
+        }
+      }
+    }
+    return best;
+  }
+
   /** Does the segment cross any collider whose top is above height y? Used for line of sight. */
   segmentBlocked(ax: number, az: number, bxx: number, bz: number, y: number): boolean {
     const dx = bxx - ax;
@@ -106,6 +136,48 @@ export class ColliderGrid {
     }
     return false;
   }
+}
+
+export function rayAabb(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  b: Aabb,
+  maxT: number,
+): { t: number; nx: number; ny: number; nz: number } | null {
+  let t0 = 0;
+  let t1 = maxT;
+  let axis = -1;
+  let sign = 0;
+  const o = [ox, oy, oz];
+  const d = [dx, dy, dz];
+  const lo = [b.minx, b.miny, b.minz];
+  const hi = [b.maxx, b.maxy, b.maxz];
+  for (let k = 0; k < 3; k++) {
+    if (Math.abs(d[k]!) < 1e-9) {
+      if (o[k]! < lo[k]! || o[k]! > hi[k]!) return null;
+      continue;
+    }
+    let ta = (lo[k]! - o[k]!) / d[k]!;
+    let tb = (hi[k]! - o[k]!) / d[k]!;
+    let s = -1;
+    if (ta > tb) {
+      [ta, tb] = [tb, ta];
+      s = 1;
+    }
+    if (ta > t0) {
+      t0 = ta;
+      axis = k;
+      sign = s;
+    }
+    t1 = Math.min(t1, tb);
+    if (t0 > t1) return null;
+  }
+  if (axis < 0) return null; // started inside
+  return { t: t0, nx: axis === 0 ? sign : 0, ny: axis === 1 ? sign : 0, nz: axis === 2 ? sign : 0 };
 }
 
 function segAabb(ax: number, az: number, bxx: number, bz: number, b: Aabb): boolean {

@@ -34,6 +34,7 @@ export type MatLib = {
   pine: THREE.MeshStandardMaterial;
   water: THREE.MeshStandardMaterial;
   rock: THREE.MeshStandardMaterial;
+  stone: THREE.MeshStandardMaterial;
   crop: THREE.MeshStandardMaterial;
   glow: THREE.MeshStandardMaterial;
   lampGlow: THREE.MeshStandardMaterial;
@@ -102,6 +103,7 @@ export function initMats(g: TexGen): void {
     pine: P("leaves", { color: 0x9aa890, metalness: 0, noMetalMask: true }),
     water: plain({ color: 0x1a2a2c, roughness: 0.05, metalness: 0 }),
     rock: P("rock", { metalness: 0, noMetalMask: true }),
+    stone: P("rock", { color: 0x5a524c, metalness: 0, noMetalMask: true }),
     crop: P("grass", { color: 0xd8c070, metalness: 0, noMetalMask: true, side: THREE.DoubleSide }),
     glow: plain({ color: 0xffcc88, emissive: 0xffa04a, emissiveIntensity: 3.5, roughness: 0.4 }),
     lampGlow: plain({ color: 0xfff0d0, emissive: 0xffd8a0, emissiveIntensity: 9, roughness: 0.3 }),
