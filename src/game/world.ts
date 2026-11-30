@@ -25,6 +25,7 @@ import {
   sign,
   tent,
   tireStack,
+  tuftGeometry,
   watchtower,
   wire,
   woodpile,
@@ -456,9 +457,7 @@ export function buildWorld(scene: THREE.Scene, seed: number, ctx: WorldCtx): Wor
   }
 
   // ── Farm plot crops ──
-  const cropGeo = new THREE.ConeGeometry(0.16, 0.9, 5, 1, true);
-  cropGeo.translate(0, 0.45, 0);
-  const crops = new THREE.InstancedMesh(cropGeo, mats.crop, 130);
+  const crops = new THREE.InstancedMesh(tuftGeometry(0.85), mats.crop, 130);
   const dummy = new THREE.Object3D();
   let ci = 0;
   for (let gx = -4; gx <= 4; gx++) {

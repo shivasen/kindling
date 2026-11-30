@@ -495,7 +495,8 @@ export function car(
     bevelSegments: 2,
   });
   body.translate(0, 0, -W / 2);
-  xf(body, 0, 0, 0, Math.PI / 2);
+  // Profile +x (the bonnet) becomes +z, matching the glass, lights and wheels below.
+  xf(body, 0, 0, 0, -Math.PI / 2);
   const bodyMat: MatKey = opts.wrecked && Math.sin(x * 3.1 + z) > 0.2 ? "rust" : paint;
   L.add(bodyMat, body);
   // Glass band.
@@ -834,4 +835,45 @@ export function woodpile(b: Bucket, ground: Ground, x: number, z: number, ry: nu
   }
   L.flush(b, x, y, z, ry);
   return { minx: x - 0.8, maxx: x + 0.8, minz: z - 0.8, maxz: z + 0.8, miny: y, maxy: y + 0.9 };
+}
+
+/** A wheat-like tuft: thin bent blades with seed heads, for crops and wild grain. */
+export function tuftGeometry(h: number): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const blades = 7;
+  for (let b = 0; b < blades; b++) {
+    const a = (b / blades) * Math.PI * 2 + b * 0.9;
+    const lean = 0.06 + (b % 3) * 0.05;
+    const bh = h * (0.75 + (b % 4) * 0.09);
+    const pts: number[] = [];
+    const seg = 4;
+    for (let i = 0; i <= seg; i++) {
+      const t = i / seg;
+      const w = 0.018 * (1 - t * 0.7);
+      const cx = Math.cos(a) * (0.05 + lean * t * t);
+      const cz = Math.sin(a) * (0.05 + lean * t * t);
+      const fa = a + Math.PI / 2;
+      pts.push(cx - Math.cos(fa) * w, bh * t, cz - Math.sin(fa) * w, cx + Math.cos(fa) * w, bh * t, cz + Math.sin(fa) * w);
+    }
+    const idx: number[] = [];
+    for (let i = 0; i < seg; i++) {
+      const k = i * 2;
+      idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    parts.push(g.toNonIndexed());
+    // Seed head.
+    const head = new THREE.CapsuleGeometry(0.018, 0.09, 2, 5);
+    head.translate(Math.cos(a) * (0.05 + lean), bh + 0.04, Math.sin(a) * (0.05 + lean));
+    parts.push(head.toNonIndexed());
+  }
+  for (const p of parts) {
+    for (const n of Object.keys(p.attributes)) if (n !== "position" && n !== "normal") p.deleteAttribute(n);
+  }
+  const merged = mergeGeometries(parts, false)!;
+  boxUV(merged, 0.5);
+  return merged;
 }

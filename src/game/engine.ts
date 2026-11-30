@@ -54,15 +54,12 @@ import { GameAudio } from "./audio";
 import { Input, pollGamepad, type PadState } from "./input";
 import { buildWorld, nearestPlace, resolveCircle, type LootSpot, type World } from "./world";
 import {
+  Character,
   disposeGroup,
   faceYaw,
-  flashMuzzle,
   makeBuilding,
-  makePerson,
   makeVehicle,
   makeZombie,
-  showWeapon,
-  swingLimbs,
   type Structure,
   type Survivor,
   type Zombie,
@@ -120,6 +117,8 @@ type Vehicle = {
   mesh: THREE.Group;
   hp: number;
 };
+
+type SurvivorAnim = { rig: Character; vx: number; vz: number; work: boolean; aimT: number };
 
 type Spit = { mesh: THREE.Mesh; vx: number; vy: number; vz: number; live: boolean; dmg: number };
 type Tracer = { line: THREE.Line; t: number };
@@ -307,6 +306,18 @@ export class Game {
 
   // FX
   private muzLight: THREE.PointLight;
+  private playerRig!: Character;
+  private pvx = 0;
+  private pvz = 0;
+  private sprinting = false;
+  private kickT = 0;
+  private meleeT = -1;
+  private aimHoldT = 0;
+  private lastHitX = 0;
+  private lastHitZ = 0;
+  private animFrame = 0;
+  private muzzleV = new THREE.Vector3();
+  private groundFn = (x: number, z: number) => this.terrain.heightAt(x, z);
   private fireLight: THREE.PointLight;
   private bits: THREE.Mesh[] = [];
   private bitT: number[] = [];
@@ -367,11 +378,12 @@ export class Game {
     this.skySys = new SkySystem(this.renderer, this.sun, this.hemi, this.scene);
     this.post = new PostFX(this.renderer, this.settings.gfx);
 
-    this.player = makePerson({ body: 0xc4a882, cloth: 0x3e4a3c, player: true });
+    this.playerRig = new Character("player", { skin: 0xd0a47c, top: 0x5e6e4a, bottom: 0x3e4a62, hair: 0x2a2018, seed: 7 });
+    this.playerRig.setWeapon("pistol");
+    this.player = this.playerRig.root;
     this.scene.add(this.player);
-    this.muzLight = new THREE.PointLight(0xffcc88, 0, 7, 2);
-    this.player.add(this.muzLight);
-    this.muzLight.position.set(0.3, 1.35, -0.8);
+    this.muzLight = new THREE.PointLight(0xffc48a, 0, 9, 2);
+    this.scene.add(this.muzLight);
     this.fireLight = new THREE.PointLight(0xff9a40, 9, 26, 1.6);
     this.fireLight.position.set(HEARTH_POS.x, this.groundY(HEARTH_POS.x, HEARTH_POS.z) + 1.3, HEARTH_POS.z);
     this.fireLight.shadow.mapSize.set(512, 512);
@@ -555,7 +567,8 @@ export class Game {
 
   private frame = (now: number): void => {
     if (this.disposed) return;
-    const dt = Math.min((now - this.last) / 1000, 0.1);
+    // rAF timestamps can predate start() after a long synchronous boot: never let the clock run backwards.
+    const dt = Math.max(0, Math.min((now - this.last) / 1000, 0.1));
     this.last = now;
     this.acc += dt;
     while (this.acc >= FIXED) {
@@ -799,6 +812,10 @@ export class Game {
     this.toasts = [];
     this.deathReason = "";
     this.nextId = 1;
+    this.playerRig.revive();
+    this.playerRig.setWeapon("pistol");
+    this.lastHitX = this.px;
+    this.lastHitZ = this.pz + 1;
     this.makeVehicles();
   }
 
@@ -808,16 +825,14 @@ export class Game {
     this.spawnBuild("bed", -3.3, -1.1, 0, true);
     this.spawnBuild("bed", 3.3, -1.1, 0, true);
     this.spawnBuild("farm", -8, 8, 0, true);
-    const g1 = makePerson({ body: 0xd0b090, cloth: 0x4a5a6a });
-    const g2 = makePerson({ body: 0xb89070, cloth: 0x6a4a40 });
-    this.scene.add(g1, g2);
+    const g1 = this.survivorRig(1, 0xd8b090, 0x6a7e92, 0x4a4a5a);
+    const g2 = this.survivorRig(2, 0xa87a5a, 0x8e5e50, 0x3e4a62);
     const a = makeSurvivor(this.nextId++, this.rng, -4, 6, g1);
     const b = makeSurvivor(this.nextId++, this.rng, 5, 5, g2);
     Object.assign(a, { name: "Mara", role: "Farmer", farm: 8, combat: 3, build: 4, medical: 2, job: "farm", trait: "Careful" });
     Object.assign(b, { name: "Cal", role: "Guard", farm: 2, combat: 8, build: 5, medical: 2, job: "guard", trait: "Blunt" });
     this.survivors.push(a, b);
-    const g3 = makePerson({ body: 0xc0a080, cloth: 0x5a6848 });
-    this.scene.add(g3);
+    const g3 = this.survivorRig(3, 0xc49a78, 0x7a8c5e, 0x5a5040);
     const c = makeSurvivor(this.nextId++, this.rng, -40, 84, g3, true, new Set(["Mara", "Cal"]));
     Object.assign(c, { name: "Nell", role: "Medic", medical: 9, job: "heal", trait: "Kind" });
     this.nellId = c.id;
@@ -923,6 +938,7 @@ export class Game {
     this.hunger = Math.max(50, s.player.hunger);
     this.thirst = Math.max(50, s.player.thirst);
     this.weapon = s.player.weapon;
+    this.playerRig.setWeapon(this.weapon);
     this.owned = [...s.player.owned];
     this.mag = { ...s.player.mag };
     for (const b of s.builds) {
@@ -938,8 +954,7 @@ export class Game {
       b.hp = Math.min(b.hp, b.maxHp);
     }
     for (const sv of s.survivors) {
-      const g = makePerson({ body: 0xb0a080 + ((sv.id * 2731) % 0x202020), cloth: 0x3a4a3a + ((sv.id * 977) % 0x303030) });
-      this.scene.add(g);
+      const g = this.survivorRig(sv.id);
       this.survivors.push({ ...sv, group: g });
     }
     s.takenStatic.forEach((t, i) => {
@@ -1255,16 +1270,19 @@ export class Game {
       this.tod = 0.76 + Math.sin(this.titleT * 0.05) * 0.015;
       for (const z of this.zombies) {
         if (!z.alive) continue;
-        z.anim += dt * 2.2;
-        const a = Math.atan2(z.z, z.x) + dt * 0.03;
-        z.x = Math.cos(a) * 26;
-        z.z = Math.sin(a) * 26;
+        const a = Math.atan2(z.z, z.x) + dt * 0.035;
+        const nx = Math.cos(a) * 26;
+        const nz = Math.sin(a) * 26;
+        z.vx = (nx - z.x) / dt;
+        z.vz = (nz - z.z) / dt;
+        z.x = nx;
+        z.z = nz;
+        z.yaw = Math.atan2(-z.vx, -z.vz);
         z.y = this.groundY(z.x, z.z);
         z.group.position.set(z.x, z.y, z.z);
-        faceYaw(z.group, -a);
-        swingLimbs(z.group, z.anim, 0.5);
+        faceYaw(z.group, z.yaw);
       }
-      this.animateSurvivors(dt, true);
+      this.placeSurvivors();
       return;
     }
 
@@ -1371,12 +1389,8 @@ export class Game {
     // Player rig
     this.player.position.set(this.px, this.py, this.pz);
     faceYaw(this.player, this.bodyYaw);
-    const aiming = !this.driving && this.phase === "playing" && this.weapon !== "knife";
-    swingLimbs(this.player, this.bob, this.speed, aiming, this.camPitch - 0.4);
     this.player.visible = !this.driving;
     this.flashT = Math.max(0, this.flashT - dt);
-    flashMuzzle(this.player, this.flashT > 0);
-    this.muzLight.intensity = this.flashT > 0 ? 10 : 0;
     this.updateFx(dt);
   }
 
@@ -1422,6 +1436,9 @@ export class Game {
     this.knockX *= Math.exp(-dt * 8);
     this.knockZ *= Math.exp(-dt * 8);
     this.speed = Math.hypot(vx, vz);
+    this.pvx = vx;
+    this.pvz = vz;
+    this.sprinting = sprint;
     const turn = Math.atan2(Math.sin(this.camYaw - this.bodyYaw), Math.cos(this.camYaw - this.bodyYaw));
     this.bodyYaw += turn * Math.min(1, dt * 12);
     if (this.speed > 0.4) this.bob += dt * (sprint ? 12 : 8);
@@ -1566,6 +1583,7 @@ export class Game {
     this.deathReason = reason;
     this.health = Math.max(0, this.health);
     if (this.driving) this.exitVehicle();
+    this.playerRig.die(this.lastHitX, this.lastHitZ);
     this.setPhase("dead");
     this.audio.crash();
     this.audio.setEngine(0);
@@ -1608,7 +1626,7 @@ export class Game {
     this.weapon = w;
     this.reloadT = 0;
     this.cool = Math.max(this.cool, 0.25);
-    showWeapon(this.player, w);
+    this.playerRig.setWeapon(w);
     this.lastWep = w;
     this.audio.ui();
   }
@@ -1659,6 +1677,11 @@ export class Game {
     }
     this.cool = 60 / w.rpm;
     this.flashT = w.melee ? 0 : 0.05;
+    if (w.melee) this.meleeT = 0;
+    else {
+      this.kickT = 1;
+      this.aimHoldT = 0.9;
+    }
     this.shake = Math.max(this.shake, w.kick * 0.6);
     if (w.melee) {
       this.audio.melee();
@@ -1675,7 +1698,9 @@ export class Game {
     const spread = base + this.recoil * 0.03 + moving * (this.ads ? 0.008 : 0.025);
     this.recoil = Math.min(1.5, this.recoil + w.kick);
     const camToPlayer = this.tmp2.set(this.px, this.py + 1.4, this.pz).sub(ray.origin).dot(ray.direction);
-    const muzzle = new THREE.Vector3(this.px, this.py + 1.45, this.pz).addScaledVector(this.fwd, 0.6).addScaledVector(this.right, 0.25);
+    const muzzle =
+      this.playerRig.muzzleWorld(new THREE.Vector3()) ??
+      new THREE.Vector3(this.px, this.py + 1.45, this.pz).addScaledVector(this.fwd, 0.6).addScaledVector(this.right, 0.25);
     let anyHit = false;
     let killed = false;
     const hitDmg = new Map<Zombie, number>();
@@ -1797,20 +1822,22 @@ export class Game {
     }
     z.hp -= dmg;
     z.flinch = 0.18;
+    z.rig.hit(fromX, fromZ, Math.min(1, 0.25 + dmg / 45));
     if (byPlayer) {
       z.alert = Math.max(z.alert, 10);
       z.raid = z.raid && Math.hypot(z.x - this.px, z.z - this.pz) > 30;
     }
     this.spray(z.x, z.y + def.h * 0.6, z.z, dmg > 40 ? 6 : 3);
     if (z.hp <= 0) {
-      this.killZ(z, byPlayer);
+      this.killZ(z, byPlayer, fromX, fromZ);
       return true;
     }
     return false;
   }
 
-  private killZ(z: Zombie, byPlayer: boolean): void {
-    z.dying = 0.7;
+  private killZ(z: Zombie, byPlayer: boolean, fromX = z.x + 1, fromZ = z.z): void {
+    z.dying = 9;
+    z.rig.die(fromX, fromZ);
     z.hp = 0;
     this.stats.kills++;
     if (byPlayer) this.killT = 0.25;
@@ -1839,13 +1866,29 @@ export class Game {
 
   private acquireZombie(kind: ZombieKind): Zombie | null {
     let z = this.zombies.find((q) => !q.alive && q.kind === kind);
+    // A body that has nearly sunk away can get back up as someone new.
+    if (!z) z = this.zombies.find((q) => q.alive && q.dying > 0 && q.dying < 3 && q.kind === kind);
+    if (z) {
+      z.alive = false;
+      z.dying = 0;
+    }
     if (!z && this.zombies.length < MAX_ZOMBIES) {
       z = makeZombie(kind);
       this.scene.add(z.group);
       this.zombies.push(z);
     }
     if (!z) {
-      const idx = this.zombies.findIndex((q) => !q.alive);
+      let idx = this.zombies.findIndex((q) => !q.alive);
+      if (idx < 0) {
+        // Pool full: recycle the oldest corpse.
+        let bd = Infinity;
+        this.zombies.forEach((q, i) => {
+          if (q.dying > 0 && q.dying < bd) {
+            bd = q.dying;
+            idx = i;
+          }
+        });
+      }
       if (idx < 0) return null;
       disposeGroup(this.zombies[idx]!.group);
       z = makeZombie(kind);
@@ -1878,6 +1921,8 @@ export class Game {
     });
     zm.group.visible = true;
     zm.group.rotation.set(0, 0, 0);
+    zm.rig.revive();
+    zm.anim = 0;
     zm.y = this.groundY(zm.x, zm.z);
     zm.group.position.set(zm.x, zm.y, zm.z);
     return zm;
@@ -1969,17 +2014,16 @@ export class Game {
       if (!z.alive) continue;
       if (z.dying > 0) {
         z.dying -= dt;
-        const k = 1 - Math.max(0, z.dying) / 0.7;
-        z.group.rotation.x = -k * 1.45;
-        z.group.position.y = z.y - k * 0.25;
+        z.vx = z.vz = 0;
         if (z.dying <= 0) {
           z.alive = false;
           z.group.visible = false;
-          z.group.rotation.x = 0;
-          z.group.position.y = z.y;
+          z.rig.revive();
         }
         continue;
       }
+      const ox = z.x;
+      const oz = z.z;
       const def = ZDEFS[z.kind];
       z.alert = Math.max(0, z.alert - dt);
       z.flinch = Math.max(0, z.flinch - dt);
@@ -2104,7 +2148,13 @@ export class Game {
           }
         } else {
           z.atk -= dt;
+          // Wind up the swing so the blow lands with the animation.
+          if (z.atk <= (z.kind === "brute" ? 0.5 : 0.28) && z.anim === 0) {
+            z.anim = 1;
+            z.rig.attack();
+          }
           if (z.atk <= 0) {
+            z.anim = 0;
             z.atk = z.kind === "runner" ? 0.8 : 1.1;
             const dmg = def.dmg * diff.zombieDmg;
             if (mode === "player") this.hurtPlayer(dmg, z);
@@ -2115,15 +2165,22 @@ export class Game {
             }
           }
         }
-        z.yaw = Math.atan2(-dx, -dz);
-        z.anim += dt * (4 + moveSpd * 2.2);
+        const ty = Math.atan2(-dx, -dz);
+        z.yaw += Math.atan2(Math.sin(ty - z.yaw), Math.cos(ty - z.yaw)) * Math.min(1, dt * 8);
       } else {
-        z.anim += dt * 2;
-        const wx = Math.sin(z.anim * 0.3 + z.maxHp) * 0.5;
-        const c = this.collide(z.x + wx * dt, z.z + Math.cos(z.anim * 0.21) * 0.3 * dt, def.r, "zombie");
+        z.screamT += dt;
+        const wx = Math.sin(z.screamT * 0.3 + z.maxHp) * 0.5;
+        const wz = Math.cos(z.screamT * 0.21 + z.maxHp) * 0.3;
+        const c = this.collide(z.x + wx * dt, z.z + wz * dt, def.r, "zombie");
         z.x = c.x;
         z.z = c.z;
+        if (Math.hypot(wx, wz) > 0.05) {
+          const ty = Math.atan2(-wx, -wz);
+          z.yaw += Math.atan2(Math.sin(ty - z.yaw), Math.cos(ty - z.yaw)) * Math.min(1, dt * 2);
+        }
       }
+      z.vx = (z.x - ox) / dt;
+      z.vz = (z.z - oz) / dt;
 
       // Spike beds
       for (const b of this.builds) {
@@ -2137,7 +2194,7 @@ export class Game {
             break;
           }
           if (z.hp <= 0) {
-            this.killZ(z, false);
+            this.killZ(z, false, b.x, b.z);
             break;
           }
         }
@@ -2151,9 +2208,6 @@ export class Game {
       z.y = this.groundY(z.x, z.z);
       z.group.position.set(z.x, z.y, z.z);
       faceYaw(z.group, z.yaw);
-      const torso = z.group.getObjectByName("torso");
-      if (torso && z.kind !== "crawler") torso.rotation.x = 0.28 + (z.flinch > 0 ? -0.5 : 0);
-      swingLimbs(z.group, z.anim, mode !== "wander" ? moveSpd : 0.4);
     }
   }
 
@@ -2167,6 +2221,9 @@ export class Game {
     }
     this.health -= d;
     this.invuln = 0.45;
+    this.lastHitX = sx;
+    this.lastHitZ = sz;
+    if (!this.driving) this.playerRig.hit(sx, sz, 0.55);
     this.shake = Math.max(this.shake, 0.35);
     // Angle of the attacker relative to where the camera faces.
     const ang = Math.atan2(sx - this.px, sz - this.pz);
@@ -2260,16 +2317,36 @@ export class Game {
 
   // ───────────────────────────── Survivors ─────────────────────────────
 
-  private animateSurvivors(dt: number, idle: boolean): void {
+  private placeSurvivors(): void {
     for (const s of this.survivors) {
       s.group.visible = !s.away;
       s.group.position.set(s.x, this.groundY(s.x, s.z), s.z);
       faceYaw(s.group, s.yaw);
-      if (idle) {
-        s.anim += dt * 0.5;
-        swingLimbs(s.group, s.anim, 0);
-      }
+      const u = s.group.userData as SurvivorAnim;
+      u.vx = u.vz = 0;
     }
+  }
+
+  /** A survivor's body; the rig rides on its root's userData. */
+  private survivorRig(id: number, skin?: number, top?: number, bottom?: number): THREE.Group {
+    const h = (n: number) => {
+      const x = Math.sin(id * 12.9898 + n * 78.233) * 43758.5453;
+      return x - Math.floor(x);
+    };
+    const skins = [0xe0b898, 0xc89a78, 0xa87a5a, 0x7a5238, 0xd8a888];
+    const tops = [0x6a7e92, 0x8e5e50, 0x7a8c5e, 0xa08a66, 0x56708a, 0xa84a38, 0x7a7a66];
+    const bottoms = [0x3e4a62, 0x5a5040, 0x404040, 0x6a6250];
+    const hairs = [0x1a1410, 0x3a2414, 0x6a4a2a, 0xa08050, 0x8a8a88];
+    const rig = new Character("survivor", {
+      skin: skin ?? skins[Math.floor(h(1) * skins.length)]!,
+      top: top ?? tops[Math.floor(h(2) * tops.length)]!,
+      bottom: bottom ?? bottoms[Math.floor(h(3) * bottoms.length)]!,
+      hair: hairs[Math.floor(h(4) * hairs.length)]!,
+      seed: id,
+    });
+    rig.root.userData = { rig, vx: 0, vz: 0, work: false, aimT: 0 } satisfies SurvivorAnim;
+    this.scene.add(rig.root);
+    return rig.root;
   }
 
   private jobSpot(s: Survivor, idx: number): { x: number; z: number } {
@@ -2374,16 +2451,21 @@ export class Game {
       const dx = tx - s.x;
       const dz = tz - s.z;
       const d = Math.hypot(dx, dz);
+      const ua = s.group.userData as SurvivorAnim;
+      ua.vx = ua.vz = 0;
       if (d > 0.4) {
-        const spd = 2.2;
-        s.x += (dx / d) * spd * dt;
-        s.z += (dz / d) * spd * dt;
-        s.yaw = Math.atan2(-dx, -dz);
-        s.anim += dt * 7;
+        const spd = d > 6 ? 3.6 : 2.2;
+        ua.vx = (dx / d) * spd;
+        ua.vz = (dz / d) * spd;
+        s.x += ua.vx * dt;
+        s.z += ua.vz * dt;
+        const ty = Math.atan2(-dx, -dz);
+        s.yaw += Math.atan2(Math.sin(ty - s.yaw), Math.cos(ty - s.yaw)) * Math.min(1, dt * 9);
       }
+      ua.work = !s.recruitable && d <= 0.4 && (s.job === "farm" || s.job === "cook" || s.job === "heal" || s.job === "build");
+      ua.aimT = Math.max(0, ua.aimT - dt);
       s.group.position.set(s.x, this.groundY(s.x, s.z), s.z);
       faceYaw(s.group, s.yaw);
-      swingLimbs(s.group, s.anim, d > 0.4 ? 2.2 : 0);
 
       if (!s.recruitable && s.job === "guard" && s.hp > 10) {
         s.atk -= dt;
@@ -2407,6 +2489,7 @@ export class Game {
             this.damageZombie(best, dmg, s.x, s.z, false);
             this.tracer(new THREE.Vector3(s.x, this.groundY(s.x, s.z) + (tower ? 5.4 : 1.4), s.z), new THREE.Vector3(best.x, best.y + 1.1, best.z));
             s.yaw = Math.atan2(-(best.x - s.x), -(best.z - s.z));
+            (s.group.userData as SurvivorAnim).aimT = 1.4;
             if (Math.hypot(s.x - this.px, s.z - this.pz) < 50) this.audio.shot("pistol");
           } else s.atk = 0.3;
         }
@@ -2565,8 +2648,7 @@ export class Game {
       this.recruitTimer = 0;
       const spots = LOCATIONS.filter((l) => l.id !== "home" && l.danger <= 3);
       const loc = spots[Math.floor(this.rng() * spots.length)]!;
-      const g = makePerson({ body: 0xb8987a, cloth: 0x4a5040 + Math.floor(this.rng() * 0x202020) });
-      this.scene.add(g);
+      const g = this.survivorRig(this.nextId);
       const s = makeSurvivor(this.nextId++, this.rng, loc.x, loc.z + 10, g, true, new Set(this.survivors.map((q) => q.name)));
       this.survivors.push(s);
       this.toast(`Smoke over ${loc.name}. Someone is alive out there.`, "good");
@@ -2634,8 +2716,7 @@ export class Game {
       } else this.toast("The van rattles away", "info");
     } else if (id === "lost") {
       if (choice === 0) {
-        const g = makePerson({ body: 0xb0a080, cloth: 0x4a4a40 });
-        this.scene.add(g);
+        const g = this.survivorRig(this.nextId);
         const s = makeSurvivor(this.nextId++, this.rng, HEARTH_POS.x + 3, HEARTH_POS.z + 4, g, false, new Set(this.survivors.map((q) => q.name)));
         this.survivors.push(s);
         this.stats.recruited++;
@@ -3211,8 +3292,67 @@ export class Game {
   }
   private tmpColor = new THREE.Color();
 
+  /** Pose every visible body for this frame. */
+  private animate(dt: number): void {
+    this.animFrame++;
+    const cam = this.camera.position;
+    const ground = this.groundFn;
+    if (this.phase !== "title") {
+      this.kickT = Math.max(0, this.kickT - dt * 9);
+      this.aimHoldT = Math.max(0, this.aimHoldT - dt);
+      if (this.meleeT >= 0) {
+        this.meleeT += dt / 0.38;
+        if (this.meleeT >= 1) this.meleeT = -1;
+      }
+      const w = WEAPONS[this.weapon];
+      this.playerRig.update({
+        dt,
+        yaw: this.bodyYaw,
+        vx: this.driving ? 0 : this.pvx,
+        vz: this.driving ? 0 : this.pvz,
+        aimPitch: (this.camPitch - 0.42) * 0.95,
+        aiming: this.phase === "playing" && (this.ads || this.aimHoldT > 0) && this.weapon !== "knife",
+        sprint: this.sprinting,
+        weapon: this.weapon,
+        reload: this.reloadT > 0 && !w.melee ? 1 - this.reloadT / w.reload : -1,
+        recoil: this.kickT,
+        melee: this.meleeT,
+        ground,
+      });
+      this.playerRig.flash(this.flashT > 0);
+      const mz = this.playerRig.muzzleWorld(this.muzzleV);
+      if (mz) this.muzLight.position.copy(mz);
+      this.muzLight.intensity = this.flashT > 0 ? 16 : 0;
+    }
+    for (let i = 0; i < this.zombies.length; i++) {
+      const z = this.zombies[i]!;
+      if (!z.alive || !z.group.visible) continue;
+      const d2 = (z.x - cam.x) ** 2 + (z.z - cam.z) ** 2;
+      const far = d2 > 55 * 55;
+      // Distant bodies animate at half rate.
+      if (far && (this.animFrame + i) % 2 === 1) continue;
+      z.rig.update({
+        dt: far ? dt * 2 : dt,
+        yaw: z.yaw,
+        vx: z.vx,
+        vz: z.vz,
+        ground: d2 < 45 * 45 ? ground : undefined,
+        scream: z.kind === "screamer" && z.scream > 6.2,
+      });
+    }
+    for (const s of this.survivors) {
+      if (s.away) continue;
+      const u = s.group.userData as SurvivorAnim;
+      if (!u.rig) continue;
+      const guard = s.job === "guard" && !s.recruitable;
+      u.rig.setWeapon(guard ? "pistol" : null);
+      u.rig.update({ dt, yaw: s.yaw, vx: u.vx, vz: u.vz, work: u.work, aiming: u.aimT > 0, weapon: guard ? "pistol" : null, aimPitch: 0.05, ground });
+    }
+  }
+
   private visuals(dt: number): void {
     this.updateLook(dt);
+    this.animate(dt);
     this.updateLightPool(dt);
     this.world.foliage.update(this.camera, this.pushV.set(this.px, this.py, this.pz));
     const flame = this.hearth?.group.getObjectByName("flame");
