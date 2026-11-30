@@ -12,6 +12,7 @@ import {
   type Upgrade,
   type WeaponId,
 } from "./config";
+import { detectPreset, presetSettings, type GfxSettings, type QualityPreset } from "./gfx/quality";
 
 export type SurvRow = {
   id: number;
@@ -47,19 +48,34 @@ export type Settings = {
   sens: number;
   invertY: boolean;
   volume: number;
+  musicVolume: number;
   shake: number;
-  quality: "high" | "low";
   fov: number;
+  gfx: GfxSettings;
+  /** Calmer camera: no head bob, softer shake and FOV kicks. */
+  reduceMotion: boolean;
+  /** On-screen captions for important off-screen sounds. */
+  captions: boolean;
+  /** Larger HUD text. */
+  bigText: boolean;
 };
 
-export const defaultSettings: Settings = {
-  sens: 1,
-  invertY: false,
-  volume: 0.8,
-  shake: 1,
-  quality: "high",
-  fov: 60,
-};
+function makeDefaults(): Settings {
+  return {
+    sens: 1,
+    invertY: false,
+    volume: 0.8,
+    musicVolume: 0.6,
+    shake: 1,
+    fov: 62,
+    gfx: presetSettings(detectPreset()),
+    reduceMotion: false,
+    captions: false,
+    bigText: false,
+  };
+}
+
+export const defaultSettings: Settings = makeDefaults();
 
 export type HudState = {
   phase: Phase;
@@ -128,6 +144,13 @@ export type HudState = {
   settingsOpen: boolean;
   newGameOpen: boolean;
   deathReason: string;
+  /** Frame timing for the performance overlay. */
+  perf: { fps: number; ms: number; scale: number; draws: number; tris: number; res: string };
+  /** Short caption for an off-screen sound, when captions are on. */
+  caption: string;
+  /** Boot progress 0..1 while shaders and textures are prepared. */
+  boot: number;
+  bootLabel: string;
 };
 
 export const emptyStats: Stats = {
@@ -207,6 +230,10 @@ export const initialHud: HudState = {
   settingsOpen: false,
   newGameOpen: false,
   deathReason: "",
+  perf: { fps: 0, ms: 0, scale: 1, draws: 0, tris: 0, res: "" },
+  caption: "",
+  boot: 0,
+  bootLabel: "",
 };
 
 export const useGameStore = create<HudState>(() => ({ ...initialHud }));
@@ -288,13 +315,25 @@ export function clearSave(): void {
 
 export function loadSettings(): Settings {
   try {
-    if (typeof localStorage === "undefined") return { ...defaultSettings };
+    if (typeof localStorage === "undefined") return makeDefaults();
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return { ...defaultSettings };
-    return { ...defaultSettings, ...(JSON.parse(raw) as Partial<Settings>) };
+    if (!raw) return makeDefaults();
+    const parsed = JSON.parse(raw) as Partial<Settings> & { quality?: "high" | "low" };
+    const base = makeDefaults();
+    // Settings from before the graphics presets carried a two-way "quality" flag.
+    let gfx = base.gfx;
+    if (parsed.gfx && typeof parsed.gfx === "object") gfx = { ...base.gfx, ...parsed.gfx };
+    else if (parsed.quality) gfx = presetSettings(parsed.quality === "low" ? "low" : "high");
+    const { quality: _q, ...rest } = parsed;
+    void _q;
+    return { ...base, ...rest, gfx };
   } catch {
-    return { ...defaultSettings };
+    return makeDefaults();
   }
+}
+
+export function withPreset(s: Settings, p: QualityPreset): Settings {
+  return { ...s, gfx: presetSettings(p, s.gfx.perfHud) };
 }
 
 export function saveSettings(s: Settings): void {

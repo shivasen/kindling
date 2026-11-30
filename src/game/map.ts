@@ -1,4 +1,5 @@
 import { HEARTH_POS, HOME_RADIUS, LOCATIONS, MAP } from "./config";
+import { riverZ } from "./gfx/terrain";
 
 export type MapData = {
   px: number;
@@ -53,13 +54,15 @@ export function drawMap(
   ctx.lineWidth = Math.max(2, 10 * ppm);
   ctx.beginPath();
   for (let x = -MAP; x <= MAP; x += 6) {
-    const z = 12 - 18 * Math.sin(x * 0.018);
+    const z = riverZ(x);
     if (x === -MAP) ctx.moveTo(sx(x), sz(z));
     else ctx.lineTo(sx(x), sz(z));
   }
   ctx.stroke();
   ctx.fillStyle = C.water;
-  ctx.fillRect(sx(-152 - 35), sz(12 - 24), 70 * ppm, 48 * ppm);
+  ctx.beginPath();
+  ctx.ellipse(sx(-152), sz(12), 36 * ppm, 25 * ppm, 0, 0, Math.PI * 2);
+  ctx.fill();
 
   // Roads
   ctx.strokeStyle = C.road;

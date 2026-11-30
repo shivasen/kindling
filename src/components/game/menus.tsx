@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { CircleHelp, Flame, Play, Radio, Save, Settings as SettingsIcon, Skull } from "lucide-react";
 import { DIFFICULTY, type Difficulty } from "@/game/config";
-import { send, type HudState, type Settings } from "@/game/store";
+import { send, withPreset, type HudState, type Settings } from "@/game/store";
+import { PRESET_LABEL, type GfxSettings, type QualityPreset } from "@/game/gfx/quality";
 import { Btn, Eyebrow, Kbd, Modal, ModalHeader } from "./ui";
 import { cx } from "./tokens";
 
@@ -127,37 +128,168 @@ export function PauseMenu({ hud }: { hud: HudState }) {
 // ───────────────────────────── Settings ─────────────────────────────
 
 export function SettingsModal({ settings, onClose }: { settings: Settings; onClose: () => void }) {
+  const [tab, setTab] = useState<"game" | "graphics" | "audio" | "access">("graphics");
   const set = (patch: Partial<Settings>) => send({ type: "settings", settings: { ...settings, ...patch } });
+  const g = settings.gfx;
+  const setG = (patch: Partial<GfxSettings>) => set({ gfx: { ...g, ...patch, preset: "custom" } });
   return (
-    <Modal className="max-w-md" onBackdrop={onClose}>
-      <ModalHeader eyebrow="Settings" title="Tune the valley" onClose={onClose} />
-      <div className="space-y-5 overflow-y-auto p-5">
-        <Slider label="Look sensitivity" value={settings.sens} min={0.3} max={2.5} step={0.05} fmt={(v) => `${v.toFixed(2)}×`} onChange={(v) => set({ sens: v })} />
-        <Slider label="Field of view" value={settings.fov} min={50} max={85} step={1} fmt={(v) => `${v}°`} onChange={(v) => set({ fov: v })} />
-        <Slider label="Volume" value={settings.volume} min={0} max={1} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => set({ volume: v })} />
-        <Slider label="Screen shake" value={settings.shake} min={0} max={1.5} step={0.05} fmt={(v) => (v === 0 ? "Off" : `${Math.round(v * 100)}%`)} onChange={(v) => set({ shake: v })} />
-        <Toggle label="Invert look Y" on={settings.invertY} onChange={(v) => set({ invertY: v })} />
-        <div>
-          <p className="font-display text-sm">Graphics</p>
-          <div className="mt-2 grid grid-cols-2 gap-2">
-            {(["high", "low"] as const).map((q) => (
-              <button
-                key={q}
-                type="button"
-                aria-pressed={settings.quality === q}
-                onClick={() => set({ quality: q })}
-                className={cx(
-                  "min-h-11 rounded-sm border font-display text-sm",
-                  settings.quality === q ? "border-accent bg-accent/15" : "border-border text-muted",
-                )}
-              >
-                {q === "high" ? "High · shadows" : "Low · faster"}
-              </button>
-            ))}
-          </div>
+    <Modal className="max-w-xl" onBackdrop={onClose}>
+      <ModalHeader eyebrow="Settings" title="Tune the valley" onClose={onClose}>
+        <div className="mt-3 flex flex-wrap gap-1" role="tablist">
+          {(
+            [
+              ["graphics", "Graphics"],
+              ["game", "Controls"],
+              ["audio", "Audio"],
+              ["access", "Accessibility"],
+            ] as const
+          ).map(([id, l]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              onClick={() => setTab(id)}
+              className={cx(
+                "min-h-9 rounded-xs px-3 font-display text-xs uppercase tracking-[0.16em]",
+                tab === id ? "bg-accent text-accent-fg" : "border border-border text-muted",
+              )}
+            >
+              {l}
+            </button>
+          ))}
         </div>
+      </ModalHeader>
+      <div className="space-y-5 overflow-y-auto p-5">
+        {tab === "graphics" && (
+          <>
+            <div>
+              <p className="font-display text-sm">Preset</p>
+              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">
+                {(Object.keys(PRESET_LABEL) as QualityPreset[]).map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    aria-pressed={g.preset === q}
+                    onClick={() => send({ type: "settings", settings: withPreset(settings, q) })}
+                    className={cx(
+                      "min-h-11 rounded-sm border px-2 font-display text-sm",
+                      g.preset === q ? "border-accent bg-accent/15" : "border-border text-muted hover:text-fg",
+                    )}
+                  >
+                    {PRESET_LABEL[q].name}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-2 text-xs text-muted">
+                {g.preset === "custom" ? "Custom — your own mix of the options below." : PRESET_LABEL[g.preset].blurb}
+              </p>
+            </div>
+            <Slider
+              label="Render resolution"
+              value={g.renderScale}
+              min={0.5}
+              max={1}
+              step={0.05}
+              fmt={(v) => `${Math.round(v * 100)}%`}
+              onChange={(v) => setG({ renderScale: v })}
+            />
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Choice
+                label="Shadows"
+                value={g.shadows}
+                options={[
+                  [0, "Off"],
+                  [1, "Low"],
+                  [2, "High"],
+                  [3, "Ultra"],
+                ]}
+                onChange={(v) => setG({ shadows: v as GfxSettings["shadows"] })}
+              />
+              <Choice
+                label="Grass & foliage"
+                value={g.foliage}
+                options={[
+                  [0, "Off"],
+                  [1, "Sparse"],
+                  [2, "Full"],
+                  [3, "Dense"],
+                ]}
+                onChange={(v) => setG({ foliage: v as GfxSettings["foliage"] })}
+              />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Toggle label="Ambient occlusion" on={g.ssao} onChange={(v) => setG({ ssao: v })} />
+              <Toggle label="Bloom" on={g.bloom} onChange={(v) => setG({ bloom: v })} />
+              <Toggle label="Light shafts" on={g.godRays} onChange={(v) => setG({ godRays: v })} />
+              <Toggle label="Anti-aliasing (MSAA)" on={g.msaa} onChange={(v) => setG({ msaa: v })} />
+              <Toggle label="Motion blur" on={g.motionBlur} onChange={(v) => setG({ motionBlur: v })} />
+              <Toggle label="Depth of field" on={g.dof} onChange={(v) => setG({ dof: v })} />
+              <Toggle label="Film grain & lens" on={g.filmic} onChange={(v) => setG({ filmic: v })} />
+              <Toggle label="Firelight shadows" on={g.fireShadows} onChange={(v) => setG({ fireShadows: v })} />
+              <Toggle label="Dynamic resolution" on={g.dynamicRes} onChange={(v) => setG({ dynamicRes: v })} />
+              <Toggle label="Performance overlay" on={g.perfHud} onChange={(v) => set({ gfx: { ...g, perfHud: v } })} />
+            </div>
+          </>
+        )}
+        {tab === "game" && (
+          <>
+            <Slider label="Look sensitivity" value={settings.sens} min={0.3} max={2.5} step={0.05} fmt={(v) => `${v.toFixed(2)}×`} onChange={(v) => set({ sens: v })} />
+            <Slider label="Field of view" value={settings.fov} min={50} max={90} step={1} fmt={(v) => `${v}°`} onChange={(v) => set({ fov: v })} />
+            <Slider label="Screen shake" value={settings.shake} min={0} max={1.5} step={0.05} fmt={(v) => (v === 0 ? "Off" : `${Math.round(v * 100)}%`)} onChange={(v) => set({ shake: v })} />
+            <Toggle label="Invert look Y" on={settings.invertY} onChange={(v) => set({ invertY: v })} />
+          </>
+        )}
+        {tab === "audio" && (
+          <>
+            <Slider label="Master volume" value={settings.volume} min={0} max={1} step={0.05} fmt={(v) => `${Math.round(v * 100)}%`} onChange={(v) => set({ volume: v })} />
+            <Slider label="Music" value={settings.musicVolume} min={0} max={1} step={0.05} fmt={(v) => (v === 0 ? "Off" : `${Math.round(v * 100)}%`)} onChange={(v) => set({ musicVolume: v })} />
+          </>
+        )}
+        {tab === "access" && (
+          <>
+            <Toggle label="Reduce motion (no head bob, softer camera)" on={settings.reduceMotion} onChange={(v) => set({ reduceMotion: v })} />
+            <Toggle label="Sound captions" on={settings.captions} onChange={(v) => set({ captions: v })} />
+            <Toggle label="Larger HUD text" on={settings.bigText} onChange={(v) => set({ bigText: v })} />
+            <p className="text-xs text-muted">Captions name important sounds you can't see — growls behind you, a screamer, the horn — and the side they come from.</p>
+          </>
+        )}
       </div>
     </Modal>
+  );
+}
+
+function Choice({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  options: [number, string][];
+  onChange: (v: number) => void;
+}) {
+  return (
+    <div>
+      <p className="font-display text-sm">{label}</p>
+      <div className="mt-2 grid grid-cols-4 gap-1">
+        {options.map(([v, l]) => (
+          <button
+            key={v}
+            type="button"
+            aria-pressed={value === v}
+            onClick={() => onChange(v)}
+            className={cx(
+              "min-h-9 rounded-xs border font-display text-xs",
+              value === v ? "border-accent bg-accent/15" : "border-border text-muted hover:text-fg",
+            )}
+          >
+            {l}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -199,9 +331,9 @@ function Slider({
 
 function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange: (v: boolean) => void }) {
   return (
-    <button type="button" role="switch" aria-checked={on} onClick={() => onChange(!on)} className="flex w-full items-center justify-between">
+    <button type="button" role="switch" aria-checked={on} onClick={() => onChange(!on)} className="flex w-full items-center justify-between gap-3 text-left">
       <span className="font-display text-sm">{label}</span>
-      <span className={cx("relative h-6 w-11 rounded-full transition-colors", on ? "bg-accent" : "bg-bg-subtle")}>
+      <span className={cx("relative h-6 w-11 shrink-0 rounded-full transition-colors", on ? "bg-accent" : "bg-bg-subtle")}>
         <span className={cx("absolute top-0.5 size-5 rounded-full bg-fg transition-transform", on ? "translate-x-5" : "translate-x-0.5")} />
       </span>
     </button>

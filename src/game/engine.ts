@@ -82,17 +82,21 @@ import {
   type Cost,
 } from "./sim";
 import { drawMap, type MapData } from "./map";
+import { installAtmosphere } from "./gfx/atmosphere";
+import { PostFX } from "./gfx/post";
+import { SkySystem } from "./gfx/sky";
+import { SHADOW_RANGE, SHADOW_SIZE } from "./gfx/quality";
+import { TexGen } from "./gfx/texgen";
+import { Terrain, WATER_LEVEL } from "./gfx/terrain";
+import { initMats, matVC } from "./mats";
+
+installAtmosphere();
 
 const FIXED = 1 / 60;
 const PITCH_MIN = 0.0;
 const PITCH_MAX = 1.15;
 const WEAPON_ORDER: WeaponId[] = ["knife", "pistol", "shotgun", "rifle"];
 const CROSSHAIR_NDC = new THREE.Vector2(0, 0.08);
-const SKY_DAY = new THREE.Color(0x9fb6c4);
-const SKY_NIGHT = new THREE.Color(0x172030);
-const SKY_DUSK = new THREE.Color(0xc4825a);
-const SKY_RAIN = new THREE.Color(0x6a747a);
-const SKY_STORM = new THREE.Color(0x3a4046);
 
 type Probe = {
   getYaw: () => number;
@@ -156,11 +160,20 @@ type SaveV3 = {
 
 export class Game {
   private renderer: THREE.WebGLRenderer;
+  private post: PostFX;
+  private skySys: SkySystem;
+  private sun: THREE.DirectionalLight;
+  private hemi: THREE.HemisphereLight;
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
   private input = new Input();
   private audio = new GameAudio();
   private world!: World;
+  private texgen: TexGen;
+  private terrain: Terrain;
+  private lightPool: THREE.PointLight[] = [];
+  private lightPoolT = 0;
+  private pushV = new THREE.Vector3();
   private staticLootCount = 0;
   private canvas: HTMLCanvasElement;
   private acc = 0;
@@ -289,7 +302,6 @@ export class Game {
   private tmp2 = new THREE.Vector3();
   private ray = new THREE.Raycaster();
   private groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  private skyCol = new THREE.Color();
   private qbuf: Aabb[] = [];
   private col = { x: 0, z: 0, hit: null as Structure | null, blocked: false };
 
@@ -310,31 +322,62 @@ export class Game {
     this.settings = useGameStore.getState().settings;
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: false,
       powerPreference: "high-performance",
       alpha: false,
-      preserveDrawingBuffer: true,
+      stencil: false,
+      depth: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.18;
+    this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.camera = new THREE.PerspectiveCamera(this.settings.fov, 1, 0.12, 300);
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.camera = new THREE.PerspectiveCamera(this.settings.fov, 1, 0.15, 1600);
     this.scene.add(this.camera);
+
+    // Celestial light: the sun by day, the moon by night (driven by SkySystem).
+    this.sun = new THREE.DirectionalLight(0xfff0d0, 3);
+    this.sun.castShadow = true;
+    const sc = this.sun.shadow.camera;
+    sc.near = 1;
+    sc.far = 200;
+    this.sun.shadow.bias = -0.00035;
+    this.sun.shadow.normalBias = 0.035;
+    this.sun.shadow.radius = 2.2;
+    this.scene.add(this.sun, this.sun.target);
+    this.hemi = new THREE.HemisphereLight(0xc8d8f0, 0x4a4030, 0.4);
+    this.scene.add(this.hemi);
+    this.scene.fog = new THREE.Fog(0x8aa0a8, 150, 430);
 
     this.seed = (Math.random() * 1e9) | 0;
     this.rng = mulberry32(this.seed);
-    this.world = buildWorld(this.scene, this.seed);
+    this.texgen = new TexGen(this.renderer, this.settings.gfx.texRes);
+    initMats(this.texgen);
+    this.terrain = new Terrain(this.texgen);
+    this.terrain.mesh.castShadow = this.settings.gfx.shadows >= 2;
+    this.scene.add(this.terrain.mesh);
+    this.world = buildWorld(this.scene, this.seed, this.worldCtx());
+    for (let i = 0; i < 4; i++) {
+      const pl = new THREE.PointLight(0xffc27a, 0, 18, 1.8);
+      pl.visible = false;
+      this.scene.add(pl);
+      this.lightPool.push(pl);
+    }
     this.staticLootCount = this.world.loots.length;
+    this.skySys = new SkySystem(this.renderer, this.sun, this.hemi, this.scene);
+    this.post = new PostFX(this.renderer, this.settings.gfx);
 
     this.player = makePerson({ body: 0xc4a882, cloth: 0x3e4a3c, player: true });
     this.scene.add(this.player);
     this.muzLight = new THREE.PointLight(0xffcc88, 0, 7, 2);
     this.player.add(this.muzLight);
     this.muzLight.position.set(0.3, 1.35, -0.8);
-    this.fireLight = new THREE.PointLight(0xff9a40, 9, 22, 1.4);
-    this.fireLight.position.set(HEARTH_POS.x, 1.3, HEARTH_POS.z);
+    this.fireLight = new THREE.PointLight(0xff9a40, 9, 26, 1.6);
+    this.fireLight.position.set(HEARTH_POS.x, this.groundY(HEARTH_POS.x, HEARTH_POS.z) + 1.3, HEARTH_POS.z);
+    this.fireLight.shadow.mapSize.set(512, 512);
+    this.fireLight.shadow.bias = -0.002;
+    this.fireLight.shadow.camera.near = 0.3;
+    this.fireLight.shadow.camera.far = 26;
     this.scene.add(this.fireLight);
 
     const bitGeo = new THREE.SphereGeometry(0.05, 5, 4);
@@ -383,7 +426,7 @@ export class Game {
       ring,
       new THREE.MeshBasicMaterial({ color: 0xc9a36a, transparent: true, opacity: 0.55, depthWrite: false }),
     );
-    this.homeRing.position.set(HEARTH_POS.x, 0.15, HEARTH_POS.z);
+    this.homeRing.position.set(HEARTH_POS.x, this.groundY(HEARTH_POS.x, HEARTH_POS.z) + 0.15, HEARTH_POS.z);
     this.homeRing.visible = false;
     this.scene.add(this.homeRing);
 
@@ -395,6 +438,7 @@ export class Game {
     this.fit();
     window.addEventListener("resize", this.onResize);
 
+    if (import.meta.env.DEV) (window as unknown as { __game?: unknown }).__game = this;
     window.__controlsTest = {
       getYaw: () => (this.driving ? this.driveYaw : this.bodyYaw),
       getSpeed: () => this.speed,
@@ -460,6 +504,10 @@ export class Game {
     this.input.dispose();
     this.audio.dispose();
     this.world.dispose();
+    this.terrain.dispose();
+    this.texgen.dispose();
+    this.post.dispose();
+    this.skySys.dispose();
     this.renderer.dispose();
     delete window.__controlsTest;
   }
@@ -471,18 +519,36 @@ export class Game {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
+    this.post?.setSize();
   }
 
   private applySettings(s: Settings): void {
+    const g = s.gfx;
     this.settings = s;
-    const hi = s.quality === "high";
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, hi ? 1.35 : 0.9));
-    this.renderer.shadowMap.enabled = hi;
-    this.world.sun.castShadow = hi;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, g.pixelCap));
+    const tier = g.shadows;
+    this.renderer.shadowMap.enabled = tier > 0 || g.fireShadows;
+    this.sun.castShadow = tier > 0;
+    if (tier > 0) {
+      const size = SHADOW_SIZE[tier];
+      const range = SHADOW_RANGE[tier];
+      if (this.sun.shadow.mapSize.x !== size) {
+        this.sun.shadow.map?.dispose();
+        this.sun.shadow.map = null;
+        this.sun.shadow.mapSize.set(size, size);
+      }
+      const cam = this.sun.shadow.camera;
+      cam.left = cam.bottom = -range;
+      cam.right = cam.top = range;
+      cam.updateProjectionMatrix();
+      this.sun.shadow.radius = tier >= 3 ? 2.6 : 2;
+    }
+    this.fireLight.castShadow = g.fireShadows;
     this.camera.fov = s.fov;
     this.camera.updateProjectionMatrix();
     this.audio.setVolume(s.volume);
     this.fit();
+    this.post.configure(g);
   }
 
   // ───────────────────────────── Frame loop ─────────────────────────────
@@ -498,7 +564,7 @@ export class Game {
       this.acc -= FIXED;
     }
     this.visuals(dt);
-    this.renderer.render(this.scene, this.camera);
+    this.post.render(this.scene, this.camera, this.skySys, dt, this.time);
     this.syncHud();
     this.input.endFrame(dt);
   };
@@ -651,8 +717,8 @@ export class Game {
     this.vehicles = [];
     for (const v of this.world.vehicles) {
       const g = makeVehicle(v.kind);
-      g.position.set(v.x, 0, v.z);
       g.rotation.y = v.yaw;
+      this.seatVehicle(g, v.x, v.z, v.yaw);
       this.scene.add(g);
       this.vehicles.push({ kind: v.kind, mesh: g, hp: 100 });
     }
@@ -661,7 +727,7 @@ export class Game {
   private rebuildWorld(seed: number): void {
     this.world.dispose();
     this.seed = seed;
-    this.world = buildWorld(this.scene, seed);
+    this.world = buildWorld(this.scene, seed, this.worldCtx());
     this.staticLootCount = this.world.loots.length;
     this.applySettings(this.settings);
     this.makeVehicles();
@@ -765,7 +831,8 @@ export class Game {
         z.z = Math.sin(a2) * 26;
         z.alive = true;
         z.group.visible = true;
-        z.group.position.set(z.x, 0, z.z);
+        z.y = this.groundY(z.x, z.z);
+        z.group.position.set(z.x, z.y, z.z);
       }
     }
   }
@@ -886,8 +953,7 @@ export class Game {
     s.vehicles.forEach((v, i) => {
       const veh = this.vehicles[i];
       if (!veh) return;
-      veh.mesh.position.set(v.x, 0, v.z);
-      veh.mesh.rotation.y = v.yaw;
+      this.seatVehicle(veh.mesh, v.x, v.z, v.yaw);
       veh.hp = v.hp;
     });
     this.objIndex = s.objIndex;
@@ -928,7 +994,7 @@ export class Game {
     }
     if (!free) pay(this.res, def.cost);
     const group = makeBuilding(kind);
-    group.position.set(x, 0, z);
+    group.position.set(x, this.groundY(x, z), z);
     group.rotation.y = yaw;
     this.scene.add(group);
     const maxHp = structMaxHp(kind, this.upgrades);
@@ -1043,6 +1109,7 @@ export class Game {
     if (!id) return;
     const usePointer = !this.input.coarse && this.input.hasPointer && !this.input.dragLook;
     this.ray.setFromCamera(new THREE.Vector2(usePointer ? this.input.ndcX : 0, usePointer ? this.input.ndcY : 0), this.camera);
+    this.groundPlane.constant = -this.groundY(this.px, this.pz);
     const hit = this.ray.ray.intersectPlane(this.groundPlane, this.tmp);
     let gx = this.px + this.fwd.x * 8;
     let gz = this.pz + this.fwd.z * 8;
@@ -1056,7 +1123,7 @@ export class Game {
     const cz = Math.round(gz / CELL) * CELL;
     this.ghostX = cx;
     this.ghostZ = cz;
-    this.ghost.position.set(cx, 0.02, cz);
+    this.ghost.position.set(cx, this.groundY(cx, cz) + 0.02, cz);
     this.ghost.rotation.y = this.buildYaw;
     const def = BUILDINGS[id];
     const fp = this.footprint(id, cx, cz, this.buildYaw);
@@ -1192,7 +1259,8 @@ export class Game {
         const a = Math.atan2(z.z, z.x) + dt * 0.03;
         z.x = Math.cos(a) * 26;
         z.z = Math.sin(a) * 26;
-        z.group.position.set(z.x, 0, z.z);
+        z.y = this.groundY(z.x, z.z);
+        z.group.position.set(z.x, z.y, z.z);
         faceYaw(z.group, -a);
         swingLimbs(z.group, z.anim, 0.5);
       }
@@ -1347,6 +1415,8 @@ export class Game {
     let spd = (sprint ? SPRINT : WALK) * back * (this.grounded ? 1 : 0.85);
     if (this.ads) spd *= 0.55;
     if (this.hunger < 10 || this.thirst < 10) spd *= 0.8;
+    const depth = WATER_LEVEL - this.groundY(this.px, this.pz);
+    if (depth > 0.3) spd *= sprint ? 0.5 : 0.62;
     const vx = (this.fwd.x * mz + this.right.x * mx) * spd + this.knockX;
     const vz = (this.fwd.z * mz + this.right.z * mx) * spd + this.knockZ;
     this.knockX *= Math.exp(-dt * 8);
@@ -1364,15 +1434,21 @@ export class Game {
       this.input.jumpBuf = 0;
       this.stamina -= 8;
     }
-    const nextY = this.py + this.vy * dt;
     const c = this.collide(this.px + vx * dt, this.pz + vz * dt, PLAYER_R, "player");
     this.px = c.x;
     this.pz = c.z;
-    if (nextY <= 0) {
-      this.py = 0;
+    const gy = this.groundY(this.px, this.pz);
+    let nextY = this.py + this.vy * dt;
+    // Stay glued to the ground walking downhill instead of skipping off every slope.
+    if (this.grounded && this.vy <= 0 && nextY > gy && nextY - gy < 0.5) nextY = gy;
+    if (nextY <= gy) {
+      this.py = gy;
       this.vy = 0;
       this.grounded = true;
-    } else this.py = nextY;
+    } else {
+      this.py = nextY;
+      this.grounded = false;
+    }
   }
 
   private updateDrive(dt: number, pad: PadState | null): void {
@@ -1416,8 +1492,8 @@ export class Game {
     this.speed = abs;
     if (abs > 1) this.res.fuel = Math.max(0, this.res.fuel - dt * 0.06 * (abs / 10));
     this.audio.setEngine(Math.min(1, abs / top));
-    v.mesh.position.set(this.px, 0, this.pz);
-    v.mesh.rotation.y = this.driveYaw;
+    this.seatVehicle(v.mesh, this.px, this.pz, this.driveYaw);
+    this.py = v.mesh.position.y;
 
     // Run the dead down.
     if (abs > 4) {
@@ -1618,7 +1694,7 @@ export class Game {
       for (const z of this.zombies) {
         if (!z.alive || z.dying > 0) continue;
         const def = ZDEFS[z.kind];
-        const t = this.tmp.set(z.x, def.h * 0.55, z.z).sub(ray.origin).dot(dir);
+        const t = this.tmp.set(z.x, z.y + def.h * 0.55, z.z).sub(ray.origin).dot(dir);
         if (t < camToPlayer - 0.3) continue;
         const px = ray.origin.x + dir.x * t;
         const py = ray.origin.y + dir.y * t;
@@ -1627,7 +1703,7 @@ export class Game {
         if (distFromPlayer > w.range) continue;
         const hr = def.r * 1.35 + 0.08;
         if ((px - z.x) ** 2 + (pz - z.z) ** 2 > hr * hr) continue;
-        if (py < -0.1 || py > def.h + 0.25) continue;
+        if (py < z.y - 0.1 || py > z.y + def.h + 0.25) continue;
         if (t < bestT) {
           bestT = t;
           best = z;
@@ -1653,7 +1729,7 @@ export class Game {
         const dist = Math.hypot(best.x - this.px, best.z - this.pz);
         const f = dist < w.range * 0.35 ? 1 : 1 - (1 - w.falloff) * ((dist - w.range * 0.35) / (w.range * 0.65));
         hitDmg.set(best, (hitDmg.get(best) ?? 0) + w.dmg * f);
-        end.set(best.x, def.h * 0.55, best.z);
+        end.set(best.x, best.y + def.h * 0.55, best.z);
         anyHit = true;
       } else {
         end.copy(ray.origin).addScaledVector(dir, camToPlayer + w.range);
@@ -1725,7 +1801,7 @@ export class Game {
       z.alert = Math.max(z.alert, 10);
       z.raid = z.raid && Math.hypot(z.x - this.px, z.z - this.pz) > 30;
     }
-    this.spray(z.x, def.h * 0.6, z.z, dmg > 40 ? 6 : 3);
+    this.spray(z.x, z.y + def.h * 0.6, z.z, dmg > 40 ? 6 : 3);
     if (z.hp <= 0) {
       this.killZ(z, byPlayer);
       return true;
@@ -1802,7 +1878,8 @@ export class Game {
     });
     zm.group.visible = true;
     zm.group.rotation.set(0, 0, 0);
-    zm.group.position.set(zm.x, 0, zm.z);
+    zm.y = this.groundY(zm.x, zm.z);
+    zm.group.position.set(zm.x, zm.y, zm.z);
     return zm;
   }
 
@@ -1894,12 +1971,12 @@ export class Game {
         z.dying -= dt;
         const k = 1 - Math.max(0, z.dying) / 0.7;
         z.group.rotation.x = -k * 1.45;
-        z.group.position.y = -k * 0.25;
+        z.group.position.y = z.y - k * 0.25;
         if (z.dying <= 0) {
           z.alive = false;
           z.group.visible = false;
           z.group.rotation.x = 0;
-          z.group.position.y = 0;
+          z.group.position.y = z.y;
         }
         continue;
       }
@@ -2071,7 +2148,8 @@ export class Game {
         z.growl = 4 + this.rng() * 8;
         if (dp < 26) this.audio.growl(this.panOf(z.x, z.z), 1 - dp / 30);
       }
-      z.group.position.set(z.x, 0, z.z);
+      z.y = this.groundY(z.x, z.z);
+      z.group.position.set(z.x, z.y, z.z);
       faceYaw(z.group, z.yaw);
       const torso = z.group.getObjectByName("torso");
       if (torso && z.kind !== "crawler") torso.rotation.x = 0.28 + (z.flinch > 0 ? -0.5 : 0);
@@ -2110,7 +2188,7 @@ export class Game {
   private hurtSurvivor(s: Survivor, d: number): void {
     s.hp -= d;
     s.morale = Math.max(0, s.morale - 2);
-    this.spray(s.x, 1.2, s.z, 3);
+    this.spray(s.x, this.groundY(s.x, s.z) + 1.2, s.z, 3);
     if (s.hp <= 0) this.loseSurvivor(s, `${s.name} was dragged down`);
   }
 
@@ -2135,7 +2213,7 @@ export class Game {
     s.live = true;
     s.dmg = dmg;
     s.mesh.visible = true;
-    s.mesh.position.set(z.x, 1.5, z.z);
+    s.mesh.position.set(z.x, z.y + 1.5, z.z);
     s.vx = dx / flight;
     s.vz = dz / flight;
     s.vy = (6 * flight * flight - 0.5) / flight;
@@ -2150,7 +2228,7 @@ export class Game {
       p.x += s.vx * dt;
       p.y += s.vy * dt;
       p.z += s.vz * dt;
-      let done = p.y <= 0.05;
+      let done = p.y <= this.groundY(p.x, p.z) + 0.05;
       if (!done && Math.hypot(p.x - this.px, p.z - this.pz) < 0.9 && p.y < this.py + 2) {
         this.hurtPlayer(s.dmg, null, p.x - s.vx, p.z - s.vz);
         done = true;
@@ -2185,7 +2263,7 @@ export class Game {
   private animateSurvivors(dt: number, idle: boolean): void {
     for (const s of this.survivors) {
       s.group.visible = !s.away;
-      s.group.position.set(s.x, 0, s.z);
+      s.group.position.set(s.x, this.groundY(s.x, s.z), s.z);
       faceYaw(s.group, s.yaw);
       if (idle) {
         s.anim += dt * 0.5;
@@ -2303,7 +2381,7 @@ export class Game {
         s.yaw = Math.atan2(-dx, -dz);
         s.anim += dt * 7;
       }
-      s.group.position.set(s.x, 0, s.z);
+      s.group.position.set(s.x, this.groundY(s.x, s.z), s.z);
       faceYaw(s.group, s.yaw);
       swingLimbs(s.group, s.anim, d > 0.4 ? 2.2 : 0);
 
@@ -2327,7 +2405,7 @@ export class Game {
             this.res.ammo -= 0.5;
             const dmg = (9 + s.combat * 2.2) * (tower ? 1.5 : 1) * (0.6 + s.morale / 250);
             this.damageZombie(best, dmg, s.x, s.z, false);
-            this.tracer(new THREE.Vector3(s.x, tower ? 5.4 : 1.4, s.z), new THREE.Vector3(best.x, 1.1, best.z));
+            this.tracer(new THREE.Vector3(s.x, this.groundY(s.x, s.z) + (tower ? 5.4 : 1.4), s.z), new THREE.Vector3(best.x, best.y + 1.1, best.z));
             s.yaw = Math.atan2(-(best.x - s.x), -(best.z - s.z));
             if (Math.hypot(s.x - this.px, s.z - this.pz) < 50) this.audio.shot("pistol");
           } else s.atk = 0.3;
@@ -2362,7 +2440,7 @@ export class Game {
       this.damageZombie(best, tuned ? 22 : 14, b.x, b.z, false);
       const gun = b.group.getObjectByName("gun");
       if (gun) b.group.rotation.y = Math.atan2(-(best.x - b.x), -(best.z - b.z));
-      this.tracer(new THREE.Vector3(b.x, 1.0, b.z), new THREE.Vector3(best.x, 1.1, best.z));
+      this.tracer(new THREE.Vector3(b.x, b.group.position.y + 1.0, b.z), new THREE.Vector3(best.x, best.y + 1.1, best.z));
       if (Math.hypot(b.x - this.px, b.z - this.pz) < 40) this.audio.shot("rifle");
     }
   }
@@ -2963,7 +3041,7 @@ export class Game {
       const i = this.chipT.findIndex((t) => t <= 0);
       if (i < 0) break;
       const c = this.chips[i]!;
-      c.position.set(x + (this.rng() - 0.5) * 1.2, 0.6 + this.rng() * 1.2, z + (this.rng() - 0.5) * 1.2);
+      c.position.set(x + (this.rng() - 0.5) * 1.2, this.groundY(x, z) + 0.6 + this.rng() * 1.2, z + (this.rng() - 0.5) * 1.2);
       c.rotation.set(this.rng() * 6, this.rng() * 6, 0);
       c.visible = true;
       this.chipT[i] = 0.8;
@@ -2989,8 +3067,9 @@ export class Game {
       const v = this.bitV[i]!;
       v.y -= 14 * dt;
       b.position.addScaledVector(v, dt);
-      if (b.position.y < 0.03) {
-        b.position.y = 0.03;
+      const gb = this.groundY(b.position.x, b.position.z) + 0.03;
+      if (b.position.y < gb) {
+        b.position.y = gb;
         v.set(0, 0, 0);
       }
       if (this.bitT[i]! <= 0) b.visible = false;
@@ -3003,8 +3082,9 @@ export class Game {
       v.y -= 14 * dt;
       c.position.addScaledVector(v, dt);
       c.rotation.x += dt * 8;
-      if (c.position.y < 0.03) {
-        c.position.y = 0.03;
+      const gc = this.groundY(c.position.x, c.position.z) + 0.03;
+      if (c.position.y < gc) {
+        c.position.y = gc;
         v.multiplyScalar(0.3);
       }
       if (this.chipT[i]! <= 0) c.visible = false;
@@ -3025,30 +3105,116 @@ export class Game {
 
   // ───────────────────────────── Visuals ─────────────────────────────
 
-  private sky(): void {
-    const t = this.tod;
-    const day = t > NIGHT_END && t < NIGHT_START;
-    const k = day ? Math.sin(((t - NIGHT_END) / (NIGHT_START - NIGHT_END)) * Math.PI) : 0.06;
-    const night = 1 - k;
-    this.world.sun.intensity = 0.55 + k * 1.5;
-    this.world.hemi.intensity = 0.75 + k * 0.7;
-    this.world.ambient.intensity = 0.62 + k * 0.5;
-    const dusk = Math.max(0, 1 - Math.abs(t - 0.765) / 0.07) + Math.max(0, 1 - Math.abs(t - 0.235) / 0.07);
-    const col = this.skyCol.copy(SKY_NIGHT).lerp(SKY_DAY, k).lerp(SKY_DUSK, Math.min(1, dusk) * 0.55);
-    if (this.weather === 1) col.lerp(SKY_RAIN, 0.45);
-    if (this.weather === 2) col.lerp(SKY_STORM, 0.6);
-    void night;
-    this.scene.background = col;
-    const fog = this.scene.fog as THREE.Fog;
-    fog.color.copy(col);
-    fog.near = this.weather === 2 ? 18 : 40;
-    fog.far = this.weather === 2 ? 85 : this.weather === 1 ? 150 : 210;
-    this.renderer.toneMappingExposure = 1.05 + k * 0.2;
-    this.audio.setNight(!day);
+  private groundY(x: number, z: number): number {
+    return this.terrain.heightAt(x, z);
   }
 
+  private worldCtx(): { terrain: Terrain; gen: TexGen; foliage: 0 | 1 | 2 | 3 } {
+    return { terrain: this.terrain, gen: this.texgen, foliage: this.settings.gfx.foliage };
+  }
+
+  /** Rest a vehicle on the terrain: height from four contact points, pitch and roll to match. */
+  private seatVehicle(g: THREE.Object3D, x: number, z: number, yaw: number): void {
+    const L = 1.5;
+    const W = 0.85;
+    const sx = Math.sin(yaw);
+    const cz = Math.cos(yaw);
+    const hF = this.groundY(x + sx * L, z + cz * L);
+    const hB = this.groundY(x - sx * L, z - cz * L);
+    const hR = this.groundY(x + cz * W, z - sx * W);
+    const hL = this.groundY(x - cz * W, z + sx * W);
+    g.position.set(x, (hF + hB + hR + hL) / 4, z);
+    g.rotation.set(-Math.atan2(hF - hB, L * 2), yaw, Math.atan2(hR - hL, W * 2), "YXZ");
+  }
+
+  /** Give the few real point lights to the light sources nearest the camera. */
+  private updateLightPool(dt: number): void {
+    const lights = this.world.lights;
+    this.lightPoolT -= dt;
+    const night = 1 - this.skySys.state.daylight;
+    if (this.lightPoolT <= 0) {
+      this.lightPoolT = 0.25;
+      const cp = this.camera.position;
+      const order = lights
+        .map((l, i) => ({ i, d: l.pos.distanceToSquared(cp) }))
+        .sort((a, b) => a.d - b.d)
+        .slice(0, this.lightPool.length);
+      this.lightPool.forEach((pl, k) => {
+        const o = order[k];
+        pl.userData.src = o && o.d < 90 * 90 ? lights[o.i] : null;
+      });
+    }
+    this.lightPool.forEach((pl, k) => {
+      const src = pl.userData.src as (typeof lights)[number] | null;
+      if (!src) {
+        pl.visible = false;
+        return;
+      }
+      const isFire = src.flicker > 0.2;
+      const on = isFire ? 1 : THREE.MathUtils.smoothstep(night, 0.25, 0.7);
+      pl.visible = on > 0.01;
+      pl.position.copy(src.pos);
+      pl.color.setHex(src.color);
+      pl.distance = src.range;
+      const fl = 1 + Math.sin(this.time * 13 + k * 2.1) * src.flicker * 0.4 + Math.sin(this.time * 31 + k) * src.flicker * 0.25;
+      pl.intensity = src.intensity * on * fl;
+    });
+    const lamp = matVC("lampGlow");
+    lamp.emissiveIntensity = 0.6 + THREE.MathUtils.smoothstep(night, 0.25, 0.7) * 9;
+  }
+
+  private lowHealthK = 0;
+  /** Drive sky, light rig and the colour grade from time of day, weather and the player's state. */
+  private updateLook(dt: number): void {
+    const sk = this.skySys;
+    sk.update(this.tod, this.weather, dt, this.time, this.px, this.pz);
+    const st = sk.state;
+    const p = this.post.params;
+    const day = st.daylight;
+    const night = 1 - day;
+    const golden = Math.max(0, 1 - Math.abs(st.elev - 3) / 9);
+    const rain = this.weather === 2 ? 1 : this.weather === 1 ? 0.6 : 0;
+    p.exposure = st.exposure;
+    p.wb.setRGB(
+      1 + golden * 0.07 - night * 0.1 - rain * 0.03,
+      1 + golden * 0.01 - night * 0.025,
+      1 - golden * 0.1 + night * 0.12 + rain * 0.05,
+    );
+    p.saturation = 1.12 + golden * 0.1 - night * 0.26 - rain * 0.2;
+    p.contrast = 1.05 + night * 0.06 - rain * 0.03;
+    p.shadowTint.setRGB(0.96, 0.99, 1.05);
+    p.highTint.setRGB(1.03 + golden * 0.04, 1.0, 0.96 - golden * 0.05);
+    p.lift.setRGB(0.006, 0.008, 0.016).multiplyScalar(0.35 + night * 0.65);
+    p.gain.setRGB(1, 1, 1);
+    p.vignette = 0.3 + night * 0.12;
+    const lightFromSun = st.elev > -3;
+    p.sunDir.copy(lightFromSun ? st.sunDir : st.moonDir);
+    p.sunColor.copy(lightFromSun ? st.glow : this.tmpColor.setRGB(0.4, 0.48, 0.7));
+    p.shafts = (lightFromSun ? 1 : 0.4) * (this.weather === 2 ? 0 : this.weather === 1 ? 0.3 : 1);
+
+    const dead = this.phase === "dead";
+    const lowTarget = dead ? 0.85 : THREE.MathUtils.clamp((42 - this.health) / 34, 0, 1);
+    this.lowHealthK += (lowTarget - this.lowHealthK) * Math.min(1, dt * 3);
+    p.lowHealth = this.lowHealthK;
+    p.hurt = Math.max(0, this.dmgT - 0.6) * 2.5 * Math.min(1, this.settings.shake + 0.3);
+    if (this.phase === "title") {
+      p.dofAmount = 0.32;
+      p.focus = this.camera.position.distanceTo(this.tmp.set(0, 1.2, 1.5));
+    } else if (dead) {
+      p.dofAmount = 0.45;
+      p.focus = this.camera.position.distanceTo(this.tmp.set(this.px, this.py + 0.8, this.pz));
+    } else {
+      p.dofAmount = 0;
+      p.focus = this.ads ? 14 : 9;
+    }
+    this.audio.setNight(this.isNight());
+  }
+  private tmpColor = new THREE.Color();
+
   private visuals(dt: number): void {
-    this.sky();
+    this.updateLook(dt);
+    this.updateLightPool(dt);
+    this.world.foliage.update(this.camera, this.pushV.set(this.px, this.py, this.pz));
     const flame = this.hearth?.group.getObjectByName("flame");
     const hearthK = this.hearth ? Math.max(0.25, this.hearth.hp / this.hearth.maxHp) : 0;
     if (flame) {
@@ -3077,6 +3243,7 @@ export class Game {
       this.camPos.x += (Math.random() - 0.5) * sh * 0.25;
       this.camPos.y += (Math.random() - 0.5) * sh * 0.15;
     }
+    this.camPos.y = Math.max(this.camPos.y, this.groundY(this.camPos.x, this.camPos.z) + 0.45);
     this.camera.position.lerp(this.camPos, 1 - Math.exp(-dt * (this.ads ? 14 : 9)));
     this.lookAt.set(
       this.px + this.fwd.x * (build ? 6 : 2.4) + this.right.x * shoulder * 0.4,
@@ -3089,9 +3256,6 @@ export class Game {
       this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 12);
       this.camera.updateProjectionMatrix();
     }
-    this.world.sun.position.set(this.px + 18, 34, this.pz + 12);
-    this.world.sun.target.position.set(this.px, 0, this.pz);
-    this.world.sun.target.updateMatrixWorld();
     this.drawMaps();
   }
 
@@ -3168,7 +3332,7 @@ export class Game {
     for (const z of this.zombies) {
       if (!z.alive || z.dying > 0) continue;
       const def = ZDEFS[z.kind];
-      const t = this.tmp.set(z.x, def.h * 0.55, z.z).sub(ray.origin).dot(ray.direction);
+      const t = this.tmp.set(z.x, z.y + def.h * 0.55, z.z).sub(ray.origin).dot(ray.direction);
       if (t < camToPlayer || t > 70) continue;
       const px = ray.origin.x + ray.direction.x * t;
       const pz = ray.origin.z + ray.direction.z * t;
