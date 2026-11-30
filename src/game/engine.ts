@@ -46,6 +46,7 @@ import {
   useGameStore,
   writeSave,
   type ConsumeKind,
+  type HudState,
   type Settings,
   type Stats,
   type Toast,
@@ -89,6 +90,9 @@ import { initMats, matVC } from "./mats";
 import { Particles, type Emitter } from "./gfx/particles";
 import { atmo } from "./gfx/atmosphere";
 import { rayAabb } from "./world";
+import { FlowField } from "./ai/nav";
+import { Rain } from "./gfx/weather";
+import { roadDist } from "./gfx/terrain";
 
 installAtmosphere();
 
@@ -326,6 +330,24 @@ export class Game {
   private worldEmitters: Emitter[] = [];
   private buildEmitters = new Map<Structure, Emitter[]>();
   private stepDustT = 0;
+  private walkVX = 0;
+  private walkVZ = 0;
+  private hitStop = 0;
+  private flow = new FlowField();
+  private rain!: Rain;
+  private flowDirty = true;
+  private flowT = 0;
+  private flowV = { x: 0, z: 0 };
+  private recoilPitch = 0;
+  private camCol = 99;
+  private deathCamA = 0;
+  private letterboxT = 0;
+  private letterboxK = 0;
+  private lightningT = 8;
+  private captionT = 0;
+  private captionText = "";
+  private perfT = 0;
+  private threatK = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -393,6 +415,8 @@ export class Game {
 
     this.fx = new Particles(this.groundFn);
     this.scene.add(this.fx.group);
+    this.rain = new Rain(this.terrain, 8000);
+    this.scene.add(this.rain.mesh);
     this.spawnWorldEmitters();
     const spitGeo = new THREE.SphereGeometry(0.13, 10, 8);
     const spitMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.7, 1.6, 0.25), toneMapped: false });
@@ -418,6 +442,11 @@ export class Game {
     this.makeVehicles();
     this.setupBase(true);
 
+    this.audio.onCaption = (text, pan) => {
+      if (!this.settings.captions) return;
+      this.captionText = `${pan < -0.2 ? "◀  " : ""}${text}${pan > 0.2 ? "  ▶" : ""}`;
+      this.captionT = 2.6;
+    };
     this.input.attach(canvas);
     this.applySettings(this.settings);
     this.fit();
@@ -490,6 +519,7 @@ export class Game {
     this.audio.dispose();
     this.world.dispose();
     this.fx.dispose();
+    this.rain.dispose();
     this.terrain.dispose();
     this.texgen.dispose();
     this.post.dispose();
@@ -530,9 +560,10 @@ export class Game {
       this.sun.shadow.radius = tier >= 3 ? 2.6 : 2;
     }
     this.fireLight.castShadow = g.fireShadows;
+    this.rain?.setCount([2500, 4500, 7000, 9000][g.foliage] ?? 6000);
     this.camera.fov = s.fov;
     this.camera.updateProjectionMatrix();
-    this.audio.setVolume(s.volume);
+    this.audio.setVolume(s.volume, s.musicVolume);
     this.fit();
     this.post.configure(g);
   }
@@ -542,8 +573,13 @@ export class Game {
   private frame = (now: number): void => {
     if (this.disposed) return;
     // rAF timestamps can predate start() after a long synchronous boot: never let the clock run backwards.
-    const dt = Math.max(0, Math.min((now - this.last) / 1000, 0.1));
+    let dt = Math.max(0, Math.min((now - this.last) / 1000, 0.1));
     this.last = now;
+    // Hit-stop: a few frames of slow time on a heavy kill.
+    if (this.hitStop > 0) {
+      this.hitStop -= dt;
+      dt *= 0.12;
+    }
     this.acc += dt;
     while (this.acc >= FIXED) {
       this.fixed(FIXED);
@@ -1007,6 +1043,7 @@ export class Game {
       hitT: 0,
     };
     this.builds.push(st);
+    this.flowDirty = true;
     if (kind === "hearth") this.hearth = st;
     this.attachEmitters(st);
     if (!free) {
@@ -1021,6 +1058,7 @@ export class Game {
     const i = this.builds.indexOf(b);
     if (i < 0) return;
     this.builds.splice(i, 1);
+    this.flowDirty = true;
     disposeGroup(b.group);
     for (const e of this.buildEmitters.get(b) ?? []) this.fx.removeEmitter(e);
     this.buildEmitters.delete(b);
@@ -1028,7 +1066,7 @@ export class Game {
     if (destroyed) {
       this.debris(b.x, b.z, 14);
       const pan = this.panOf(b.x, b.z);
-      this.audio.crash(pan);
+      this.audio.crash(pan, this.at(b.x, b.z, 1));
       this.toast(`${BUILDINGS[b.kind].name} destroyed`, "bad");
       this.shake = Math.max(this.shake, 0.25 / Math.max(1, Math.hypot(b.x - this.px, b.z - this.pz) / 10));
       if (b.kind === "radio" && this.broadcastActive) {
@@ -1322,6 +1360,11 @@ export class Game {
     this.invuln = Math.max(0, this.invuln - dt);
     this.medCool = Math.max(0, this.medCool - dt);
     this.recoil = Math.max(0, this.recoil - dt * 3);
+    if (this.recoilPitch > 0) {
+      const back = this.recoilPitch * (1 - Math.exp(-dt * 7));
+      this.recoilPitch -= back;
+      this.camPitch = Math.min(PITCH_MAX, this.camPitch + back);
+    }
     this.bannerT = Math.max(0, this.bannerT - dt);
     if (this.bannerT <= 0) this.banner = "";
     this.shake = Math.max(0, this.shake - dt * 2.5);
@@ -1414,8 +1457,12 @@ export class Game {
     if (this.hunger < 10 || this.thirst < 10) spd *= 0.8;
     const depth = WATER_LEVEL - this.groundY(this.px, this.pz);
     if (depth > 0.3) spd *= sprint ? 0.5 : 0.62;
-    const vx = (this.fwd.x * mz + this.right.x * mx) * spd + this.knockX;
-    const vz = (this.fwd.z * mz + this.right.z * mx) * spd + this.knockZ;
+    // A few frames of acceleration: responsive, but with weight (less control in the air).
+    const accel = 1 - Math.exp(-dt * (this.grounded ? 16 : 4));
+    this.walkVX += ((this.fwd.x * mz + this.right.x * mx) * spd - this.walkVX) * accel;
+    this.walkVZ += ((this.fwd.z * mz + this.right.z * mx) * spd - this.walkVZ) * accel;
+    const vx = this.walkVX + this.knockX;
+    const vz = this.walkVZ + this.knockZ;
     this.knockX *= Math.exp(-dt * 8);
     this.knockZ *= Math.exp(-dt * 8);
     this.speed = Math.hypot(vx, vz);
@@ -1425,7 +1472,7 @@ export class Game {
     const turn = Math.atan2(Math.sin(this.camYaw - this.bodyYaw), Math.cos(this.camYaw - this.bodyYaw));
     this.bodyYaw += turn * Math.min(1, dt * 12);
     if (this.speed > 0.4) this.bob += dt * (sprint ? 12 : 8);
-    this.audio.footsteps(dt, this.speed > 0.5 && this.grounded, sprint);
+    this.audio.footsteps(dt, this.speed > 0.5 && this.grounded, sprint, this.surfaceAt(this.px, this.pz));
     this.stepDustT -= dt;
     if (sprint && this.grounded && this.stepDustT <= 0 && this.weather === 0) {
       this.stepDustT = 0.3;
@@ -1573,7 +1620,7 @@ export class Game {
     if (this.driving) this.exitVehicle();
     this.playerRig.die(this.lastHitX, this.lastHitZ);
     this.setPhase("dead");
-    this.audio.crash();
+    this.audio.death();
     this.audio.setEngine(0);
   }
 
@@ -1635,7 +1682,7 @@ export class Game {
       return;
     }
     this.reloadT = w.reload;
-    this.audio.reload();
+    this.audio.reload(w.reload);
   }
 
   private finishReload(): void {
@@ -1685,6 +1732,11 @@ export class Game {
     const base = this.ads ? w.adsSpread : w.spread;
     const spread = base + this.recoil * 0.03 + moving * (this.ads ? 0.008 : 0.025);
     this.recoil = Math.min(1.5, this.recoil + w.kick);
+    // Camera recoil: the aim kicks up and mostly settles back.
+    const kick = w.kick * (this.ads ? 0.05 : 0.08);
+    this.camPitch = Math.max(PITCH_MIN, this.camPitch - kick);
+    this.recoilPitch += kick * 0.8;
+    this.camYaw += (this.rng() - 0.5) * w.kick * 0.03;
     const camToPlayer = this.tmp2.set(this.px, this.py + 1.4, this.pz).sub(ray.origin).dot(ray.direction);
     const muzzle =
       this.playerRig.muzzleWorld(new THREE.Vector3()) ??
@@ -1774,9 +1826,10 @@ export class Game {
         z.z += (dz / d) * 0.6;
       }
     }
+    if (killed && (headshot || [...hitDmg.keys()].some((z) => z.kind === "brute"))) this.hitStop = this.settings.reduceMotion ? 0 : 0.06;
     if (anyHit) {
       this.hitT = headshot ? 0.2 : 0.12;
-      this.audio.hit(killed);
+      this.audio.hit(killed, headshot);
     }
   }
 
@@ -1857,12 +1910,33 @@ export class Game {
     }
   }
 
+  /** A sound the dead can hear: they come to where it was made, not to where you are now. */
   private makeNoise(x: number, z: number, radius: number): void {
     const r2 = radius * radius;
     for (const zm of this.zombies) {
       if (!zm.alive || zm.dying > 0) continue;
-      if ((zm.x - x) ** 2 + (zm.z - z) ** 2 < r2) zm.alert = Math.max(zm.alert, 8);
+      if ((zm.x - x) ** 2 + (zm.z - z) ** 2 < r2) {
+        zm.alert = Math.max(zm.alert, 8);
+        zm.lastX = x + (this.rng() - 0.5) * 4;
+        zm.lastZ = z + (this.rng() - 0.5) * 4;
+      }
     }
+  }
+
+  /** Sight: range shrinks at night and in rain, a 150° cone unless already alert, walls block it. */
+  private canSee(z: Zombie, dp: number, night: boolean): boolean {
+    if (this.phase === "dead" || this.phase === "title") return false;
+    const wf = this.weather === 2 ? 0.6 : this.weather === 1 ? 0.8 : 1;
+    let range = (night ? 20 : 34) * wf;
+    if (night && Math.hypot(this.px - HEARTH_POS.x, this.pz - HEARTH_POS.z) < 9) range += 12;
+    if (this.flashT > 0) range += 25;
+    if (dp > range) return false;
+    if (dp > 3.5 && z.alert <= 0) {
+      const fx = -Math.sin(z.yaw);
+      const fz = -Math.cos(z.yaw);
+      if ((fx * (this.px - z.x) + fz * (this.pz - z.z)) / dp < 0.26) return false;
+    }
+    return !this.world.grid.segmentBlocked(z.x, z.z, this.px, this.pz, this.py + 1.4);
   }
 
   // ───────────────────────────── Zombies ─────────────────────────────
@@ -2013,6 +2087,19 @@ export class Game {
     const hx = this.hearth?.x ?? HEARTH_POS.x;
     const hz = this.hearth?.z ?? HEARTH_POS.z;
     const live = this.zombies;
+    this.flowT -= dt;
+    if (this.flowT <= 0 && (this.flowDirty || this.raidActive)) {
+      this.flowT = this.raidActive ? 2.5 : 0.5;
+      this.flowDirty = false;
+      this.flow.build(
+        hx,
+        hz,
+        this.world.colliders,
+        this.builds
+          .filter((b) => b.kind !== "hearth")
+          .map((b) => ({ box: b.box, hp: b.hp, passable: !!BUILDINGS[b.kind].passable, spikes: b.kind === "spikes" })),
+      );
+    }
     for (const z of live) {
       if (!z.alive) continue;
       if (z.dying > 0) {
@@ -2042,17 +2129,34 @@ export class Game {
         continue;
       }
 
+      // Perception, a few times a second.
+      z.senseT -= dt;
+      if (z.senseT <= 0) {
+        z.senseT = 0.2 + this.rng() * 0.15;
+        z.sees = dp < aggroR * 1.6 && this.canSee(z, dp, night);
+        if (z.sees) {
+          z.alert = Math.max(z.alert, 7);
+          z.lastX = this.px;
+          z.lastZ = this.pz;
+        }
+      }
       // Pick a target.
       let tx = z.x;
       let tz = z.z;
-      let mode: "player" | "survivor" | "hearth" | "wander" = "wander";
+      let mode: "player" | "survivor" | "hearth" | "wander" | "search" = "wander";
       let victim: Survivor | null = null;
       // Raiders march on the hearth and only break off for a player who gets close.
-      const seesPlayer = z.raid ? dp < 15 || z.alert > 0 : dp < aggroR || z.alert > 0;
+      const seesPlayer = z.sees && (!z.raid || dp < 16);
+      const lastD = Math.hypot(z.lastX - z.x, z.lastZ - z.z);
       if (seesPlayer && this.phase !== "dead") {
         mode = "player";
         tx = this.px;
         tz = this.pz;
+      } else if (z.alert > 0 && !z.raid && lastD > 1.5) {
+        // Heard something or lost sight: go to where it was.
+        mode = "search";
+        tx = z.lastX;
+        tz = z.lastZ;
       } else if (z.raid || dp < 60) {
         let best = z.raid ? 14 : 9;
         for (const s of this.survivors) {
@@ -2079,12 +2183,19 @@ export class Game {
       const d = Math.max(0.001, Math.hypot(dx, dz));
       dx /= d;
       dz /= d;
+      // Raiders follow the flow field round the palisade to the nearest gap (or weakest wall).
+      if (mode === "hearth" && d > 3 && this.flow.dir(z.x, z.z, this.flowV)) {
+        dx = this.flowV.x;
+        dz = this.flowV.z;
+      }
+      if (mode === "search" && d < 2) z.alert = Math.max(0, z.alert - dt * 2);
       let moveSpd = def.spd * (night ? 1.12 : 1);
       if (z.slow > 0) moveSpd *= 0.45;
       if (z.flinch > 0) moveSpd *= 0.25;
       const reach = def.r + (mode === "hearth" ? 1.2 : 0.95);
 
       if (mode !== "wander") {
+        if (mode === "search") moveSpd *= 0.75;
         // Spitters keep their distance and lob acid.
         if (z.kind === "spitter" && d < 16) {
           z.spit -= dt;
@@ -2098,7 +2209,7 @@ export class Game {
           z.scream -= dt;
           if (z.scream <= 0) {
             z.scream = 7;
-            this.audio.growl(this.panOf(z.x, z.z), 1.4);
+            this.audio.growl(this.panOf(z.x, z.z), 1.4, this.at(z.x, z.z, 1.6), "screamer", this.occluded(z.x, z.z));
             this.makeNoise(z.x, z.z, 40);
             this.spawnAcc = Math.min(this.spawnAcc, 0.3);
             this.toast("A screamer calls the dead", "bad");
@@ -2145,7 +2256,7 @@ export class Game {
               const sd = def.dmg * def.siege * diff.zombieDmg * 0.9;
               this.damageBuild(c.hit, sd);
               this.debris(z.x + dx * 0.6, z.z + dz * 0.6, 2);
-              if (Math.hypot(z.x - this.px, z.z - this.pz) < 40) this.audio.thud(this.panOf(z.x, z.z), 0.7);
+              if (Math.hypot(z.x - this.px, z.z - this.pz) < 50) this.audio.thud(this.panOf(z.x, z.z), 0.7, this.at(z.x, z.z, 1), this.occluded(z.x, z.z));
             }
           } else if (c.blocked && progressed < moveSpd * dt * 0.3 && !z.detour) {
             z.detour = this.rng() > 0.5 ? 1 : -1;
@@ -2208,7 +2319,7 @@ export class Game {
       z.growl -= dt;
       if (z.growl <= 0) {
         z.growl = 4 + this.rng() * 8;
-        if (dp < 26) this.audio.growl(this.panOf(z.x, z.z), 1 - dp / 30);
+        if (dp < 40) this.audio.growl(this.panOf(z.x, z.z), 0.9, this.at(z.x, z.z, 1.5), z.kind, this.occluded(z.x, z.z));
       }
       z.y = this.groundY(z.x, z.z);
       z.group.position.set(z.x, z.y, z.z);
@@ -2279,7 +2390,7 @@ export class Game {
     s.vx = dx / flight;
     s.vz = dz / flight;
     s.vy = (6 * flight * flight - 0.5) / flight;
-    this.audio.spit(this.panOf(z.x, z.z));
+    this.audio.spit(this.panOf(z.x, z.z), this.at(z.x, z.z, 1.5));
   }
 
   private updateSpits(dt: number): void {
@@ -2496,7 +2607,7 @@ export class Game {
             this.tracer(new THREE.Vector3(s.x, this.groundY(s.x, s.z) + (tower ? 5.4 : 1.4), s.z), new THREE.Vector3(best.x, best.y + 1.1, best.z));
             s.yaw = Math.atan2(-(best.x - s.x), -(best.z - s.z));
             (s.group.userData as SurvivorAnim).aimT = 1.4;
-            if (Math.hypot(s.x - this.px, s.z - this.pz) < 50) this.audio.shot("pistol");
+            if (Math.hypot(s.x - this.px, s.z - this.pz) < 90) this.audio.shot("pistol", this.at(s.x, s.z, 1.4), this.occluded(s.x, s.z));
           } else s.atk = 0.3;
         }
       }
@@ -2530,7 +2641,7 @@ export class Game {
       const gun = b.group.getObjectByName("gun");
       if (gun) b.group.rotation.y = Math.atan2(-(best.x - b.x), -(best.z - b.z));
       this.tracer(new THREE.Vector3(b.x, b.group.position.y + 1.0, b.z), new THREE.Vector3(best.x, best.y + 1.1, best.z));
-      if (Math.hypot(b.x - this.px, b.z - this.pz) < 40) this.audio.shot("rifle");
+      if (Math.hypot(b.x - this.px, b.z - this.pz) < 90) this.audio.shot("rifle", this.at(b.x, b.z, 1.1), this.occluded(b.x, b.z));
     }
   }
 
@@ -2571,6 +2682,7 @@ export class Game {
     const crossed = (t: number) => prev < t && this.tod >= t;
     if (crossed(DUSK)) {
       this.planRaid();
+      this.letterboxT = 4;
       this.showBanner("The herd is coming", this.raidWarn, 4);
       this.toast(`Dusk. ${this.raidQueue.length} of the dead are coming ${this.raidWarn}.`, "bad");
       this.audio.horn();
@@ -2632,6 +2744,7 @@ export class Game {
     for (const s of this.survivors) if (!s.recruitable) s.morale = Math.min(100, s.morale + (this.lostThisNight ? 0 : 8));
     this.weather = this.rng() > 0.65 ? (this.rng() > 0.55 ? 1 : 2) : 0;
     const w = this.weather === 2 ? "A storm rolls in." : this.weather === 1 ? "Rain on the roofs." : "Clear skies.";
+    this.letterboxT = 3.5;
     this.showBanner(`Day ${this.day}`, this.lostThisNight ? "The fire held. Not everyone did." : "The fire held", 4);
     this.toast(`Dawn. ${w}`, "info");
     this.audio.dawn();
@@ -3226,6 +3339,55 @@ export class Game {
     return this.terrain.heightAt(x, z);
   }
 
+  private at(x: number, z: number, up = 1): { x: number; y: number; z: number } {
+    return { x, y: this.groundY(x, z) + up, z };
+  }
+
+  /** Is a sound source hidden behind something solid from where the camera is? */
+  private occluded(x: number, z: number): boolean {
+    const c = this.camera.position;
+    return this.world.grid.segmentBlocked(c.x, c.z, x, z, this.groundY(x, z) + 1.8);
+  }
+
+  private surfaceAt(x: number, z: number): "grass" | "dirt" | "road" | "wood" | "water" {
+    const gy = this.groundY(x, z);
+    if (WATER_LEVEL - gy > 0.08) return "water";
+    if (roadDist(x, z) < 0.2) return "road";
+    if (Math.abs(this.py - gy) > 0.05 && this.py > gy) return "wood";
+    const [dirt, forest, mud] = this.terrain.ctrlAt(x, z);
+    return dirt + mud + forest * 0.6 > 0.5 ? "dirt" : "grass";
+  }
+
+  /** Listener, ambience, music and weather sound, once per frame. */
+  private updateAudio(dt: number): void {
+    const c = this.camera;
+    c.getWorldDirection(this.tmp);
+    this.audio.setListener(c.position, this.tmp);
+    this.audio.setWeather(this.weather, atmo.wind[2]!);
+    if (this.hearth) this.audio.setFire(this.at(this.hearth.x, this.hearth.z, 0.4), Math.max(0.25, this.hearth.hp / this.hearth.maxHp));
+    else this.audio.setFire(null, 0);
+    const near = this.zombies.filter((z) => z.alive && z.dying <= 0 && (z.sees || z.alert > 0) && Math.hypot(z.x - this.px, z.z - this.pz) < 35).length;
+    const threat = Math.min(1, near / 5 + (this.raidActive ? 0.35 : 0) + (this.health < 35 ? 0.2 : 0));
+    this.threatK = threat;
+    const dusk = this.tod >= DUSK && this.tod < NIGHT_START;
+    const tension = this.phase === "title" ? 0 : dusk ? 0.85 : this.isNight() ? 0.5 : this.broadcastActive ? 0.6 : 0;
+    this.audio.tick(dt, this.phase === "title" || this.phase === "dead" ? 0 : threat, tension);
+    // Town streets ring; open fields don't.
+    const place = nearestPlace(this.px, this.pz);
+    const inTown = Math.hypot(place.x - this.px, place.z - this.pz) < 35 && (place.kind === "town" || place.kind === "hospital" || place.kind === "industrial");
+    this.audio.setSpace(inTown ? 1 : 0);
+    // Storms throw lightning; thunder follows at the speed of sound.
+    if (this.weather === 2 && this.phase !== "title") {
+      this.lightningT -= dt;
+      if (this.lightningT <= 0) {
+        this.lightningT = 5 + this.rng() * 14;
+        this.skySys.lightning();
+        this.audio.thunder(300 + this.rng() * 2200);
+      }
+    }
+    this.captionT = Math.max(0, this.captionT - dt);
+  }
+
   private worldCtx(): { terrain: Terrain; gen: TexGen; foliage: 0 | 1 | 2 | 3 } {
     return { terrain: this.terrain, gen: this.texgen, foliage: this.settings.gfx.foliage };
   }
@@ -3390,6 +3552,8 @@ export class Game {
     this.updateLook(dt);
     this.animate(dt);
     this.updateLightPool(dt);
+    this.updateAudio(dt);
+    this.rain.update(dt, this.camera, this.weather, this.time, this.skySys.state.daylight, this.skySys.flashAmount);
     this.world.foliage.update(this.camera, this.pushV.set(this.px, this.py, this.pz));
     const flame = this.hearth?.group.getObjectByName("flame");
     const hearthK = this.hearth ? Math.max(0.25, this.hearth.hp / this.hearth.maxHp) : 0;
@@ -3426,30 +3590,91 @@ export class Game {
       return;
     }
     const build = this.phase === "build";
-    const dist = build ? 17 : this.driving ? 9 : this.ads ? 2.6 : 4.4;
+    const dead = this.phase === "dead";
+    const rm = this.settings.reduceMotion;
+    // Cinematic bars for dusk, dawn, death and the ending.
+    this.letterboxT = Math.max(0, this.letterboxT - dt);
+    const lbTarget = dead || this.phase === "won" || this.letterboxT > 0 ? 1 : 0;
+    this.letterboxK += (lbTarget - this.letterboxK) * Math.min(1, dt * 2.5);
+    this.post.params.letterbox = this.letterboxK;
+    if (dead) {
+      // Slow orbit around the body.
+      this.deathCamA += dt * 0.22;
+      const r = 4.2;
+      this.camPos.set(this.px + Math.cos(this.deathCamA) * r, this.py + 2.3, this.pz + Math.sin(this.deathCamA) * r);
+      this.camPos.y = Math.max(this.camPos.y, this.groundY(this.camPos.x, this.camPos.z) + 0.6);
+      this.camera.position.lerp(this.camPos, 1 - Math.exp(-dt * 2));
+      this.camera.lookAt(this.px, this.py + 0.4, this.pz);
+      this.drawMaps();
+      return;
+    }
+    const dist = build ? 17 : this.driving ? 9 : this.ads ? 2.5 : 4.3;
     const height = build ? 12 : this.driving ? 2.6 : this.ads ? 1.5 : 1.55;
     const lookY = build ? 0 : 1.35;
-    const shoulder = build ? 0 : this.ads ? 0.75 : 0.85;
-    const back = this.fwd.clone().multiplyScalar(-Math.cos(this.camPitch) * dist);
-    this.camPos.set(this.px, this.py + height + Math.sin(this.camPitch) * dist * 0.55, this.pz).add(back);
+    const shoulder = build ? 0 : this.ads ? 0.72 : 0.82;
+    this.tmp.copy(this.fwd).multiplyScalar(-Math.cos(this.camPitch) * dist);
+    this.camPos.set(this.px, this.py + height + Math.sin(this.camPitch) * dist * 0.55, this.pz).add(this.tmp);
     this.camPos.x += this.right.x * shoulder;
     this.camPos.z += this.right.z * shoulder;
-    const sh = this.shake * this.settings.shake;
-    if (sh > 0) {
-      this.camPos.x += (Math.random() - 0.5) * sh * 0.25;
-      this.camPos.y += (Math.random() - 0.5) * sh * 0.15;
+    // Collision: pull in along the boom when walls, structures or the ground get in the way.
+    if (!build) {
+      const pv = this.tmp2.set(this.px + this.right.x * shoulder * 0.5, this.py + 1.6, this.pz + this.right.z * shoulder * 0.5);
+      const toCam = this.tmp.copy(this.camPos).sub(pv);
+      const len = toCam.length();
+      toCam.divideScalar(Math.max(1e-4, len));
+      let hitT = len;
+      const hc = this.world.grid.rayCast(pv.x, pv.y, pv.z, toCam.x, toCam.y, toCam.z, len);
+      if (hc) hitT = Math.min(hitT, hc.t);
+      for (const b of this.builds) {
+        const def = BUILDINGS[b.kind];
+        if (def.passable || def.h < 1.5) continue;
+        const box = { ...b.box, miny: b.group.position.y, maxy: b.group.position.y + def.h };
+        const h = rayAabb(pv.x, pv.y, pv.z, toCam.x, toCam.y, toCam.z, box, hitT);
+        if (h) hitT = Math.min(hitT, h.t);
+      }
+      const target = Math.max(0.6, hitT - 0.3);
+      // Snap in fast, ease back out slowly.
+      this.camCol += (target - this.camCol) * (target < this.camCol ? 1 : Math.min(1, dt * 2.5));
+      this.camCol = Math.min(this.camCol, len);
+      this.camPos.copy(pv).addScaledVector(toCam, this.camCol);
     }
+    // Head bob while moving on foot.
+    if (!rm && !build && !this.driving && this.grounded && this.speed > 0.6) {
+      const k = Math.min(1, this.speed / SPRINT) * (this.ads ? 0.3 : 1);
+      this.camPos.y += Math.sin(this.bob * 2) * 0.035 * k;
+      this.camPos.x += this.right.x * Math.sin(this.bob) * 0.025 * k;
+      this.camPos.z += this.right.z * Math.sin(this.bob) * 0.025 * k;
+    }
+    // Trauma shake: smooth noise on position and roll, scaled by trauma².
+    const trauma = Math.min(1, this.shake * 1.6) * this.settings.shake * (rm ? 0.35 : 1);
+    const tr2 = trauma * trauma;
+    const tt = this.time;
+    const n1 = Math.sin(tt * 37.1) * 0.6 + Math.sin(tt * 59.3 + 1.3) * 0.4;
+    const n2 = Math.sin(tt * 41.7 + 2.1) * 0.6 + Math.sin(tt * 67.9 + 0.7) * 0.4;
+    const n3 = Math.sin(tt * 29.3 + 4.2) * 0.7 + Math.sin(tt * 51.1) * 0.3;
+    this.camPos.x += this.right.x * n1 * tr2 * 0.18;
+    this.camPos.z += this.right.z * n1 * tr2 * 0.18;
+    this.camPos.y += n2 * tr2 * 0.12;
     this.camPos.y = Math.max(this.camPos.y, this.groundY(this.camPos.x, this.camPos.z) + 0.45);
-    this.camera.position.lerp(this.camPos, 1 - Math.exp(-dt * (this.ads ? 14 : 9)));
+    this.camera.position.lerp(this.camPos, 1 - Math.exp(-dt * (this.ads ? 16 : 10)));
     this.lookAt.set(
       this.px + this.fwd.x * (build ? 6 : 2.4) + this.right.x * shoulder * 0.4,
       this.py + lookY - (this.camPitch - 0.5) * 0.8,
       this.pz + this.fwd.z * (build ? 6 : 2.4) + this.right.z * shoulder * 0.4,
     );
     this.camera.lookAt(this.lookAt);
-    const fov = this.settings.fov * (this.ads ? 0.78 : 1);
+    if (tr2 > 0.001) {
+      this.camera.rotateZ(n3 * tr2 * 0.04);
+      this.camera.rotateX(n2 * tr2 * 0.015);
+    }
+    // FOV: tighter when aiming, wider at a sprint, a punch when hurt.
+    const fov =
+      this.settings.fov * (this.ads ? 0.78 : 1) +
+      (this.sprinting && !this.ads ? 7 : 0) * (rm ? 0.4 : 1) +
+      (this.driving ? Math.min(8, this.speed * 0.4) : 0) +
+      this.dmgT * 2.5 * (rm ? 0 : 1);
     if (Math.abs(this.camera.fov - fov) > 0.05) {
-      this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 12);
+      this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 9);
       this.camera.updateProjectionMatrix();
     }
     this.drawMaps();
@@ -3511,6 +3736,24 @@ export class Game {
         drawMap(ctx, w, h, 0, 0, Math.min(w, h) / (MAP * 2 + 10), data, true);
       }
     }
+  }
+
+  private perfPatch(): Partial<HudState> {
+    if (!this.settings.gfx.perfHud) return {};
+    if (this.time - this.perfT < 0.5) return {};
+    this.perfT = this.time;
+    const info = this.renderer.info.render;
+    const sz = this.post.internalSize;
+    return {
+      perf: {
+        fps: Math.round(1000 / Math.max(1, this.post.frameMs)),
+        ms: Math.round(this.post.frameMs * 10) / 10,
+        scale: Math.round(this.post.scale * 100) / 100,
+        draws: info.calls,
+        tris: info.triangles,
+        res: `${sz.w}×${sz.h}`,
+      },
+    };
   }
 
   private clock(): string {
@@ -3630,6 +3873,8 @@ export class Game {
       hasWorkshop: this.has("workshop"),
       hasKitchen: this.has("kitchen"),
       deathReason: this.deathReason,
+      caption: this.captionT > 0 ? this.captionText : "",
+      ...this.perfPatch(),
     });
   }
 }
