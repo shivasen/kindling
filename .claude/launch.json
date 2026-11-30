@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "kindling-dev",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev"],
+      "port": 8080
+    },
+    {
+      "name": "kindling-built",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["scripts/with-app-env.mjs", "vite", "preview", "--host", "127.0.0.1", "--port", "8090"],
+      "port": 8090
+    }
+  ]
+}

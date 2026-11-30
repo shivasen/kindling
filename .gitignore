@@ -1,0 +1,18 @@
+# Dependencies (restore with `npm install`)
+node_modules/
+.node_modules.lock
+
+# Build output and caches (regenerate with `npm run build`)
+.vercel/
+.tanstack/
+.output/
+.nitro/
+dist/
+
+# Local runtime files
+.grok/preview.log
+.grok/preview.pid
+*.log
+.env
+.env.*
+.claude/settings.local.json
