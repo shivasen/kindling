@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { CircleHelp, Flame, Play, Radio, Save, Settings as SettingsIcon, Skull } from "lucide-react";
+import { Camera, CircleHelp, Flame, Play, Radio, Save, Settings as SettingsIcon, Skull } from "lucide-react";
 import { DIFFICULTY, type Difficulty } from "@/game/config";
 import { send, withPreset, type HudState, type Settings } from "@/game/store";
 import { PRESET_LABEL, type GfxSettings, type QualityPreset } from "@/game/gfx/quality";
@@ -112,6 +112,14 @@ export function PauseMenu({ hud }: { hud: HudState }) {
                 <CircleHelp className="size-4" /> Controls
               </Btn>
             </div>
+            <Btn
+              onClick={() => {
+                send({ type: "resume" });
+                send({ type: "photo" });
+              }}
+            >
+              <Camera className="size-4" /> Photo mode
+            </Btn>
             <Btn variant="quiet" onClick={() => send({ type: "quit" })}>
               Quit to title
             </Btn>

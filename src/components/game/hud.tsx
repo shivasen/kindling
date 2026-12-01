@@ -26,18 +26,10 @@ const SLOTS: WeaponId[] = ["knife", "pistol", "shotgun", "rifle"];
 
 export function PlayHud({ hud }: { hud: HudState }) {
   const playing = hud.phase === "playing";
-  const lowHp = hud.health < 35;
+  // Low health and hurt flashes are part of the rendered image (post-processing grade).
+  if (hud.photo) return <PhotoHint coarse={hud.coarse} />;
   return (
     <>
-      {/* Low health and night vignette */}
-      <div
-        className="pointer-events-none absolute inset-0 transition-opacity duration-500"
-        style={{
-          opacity: lowHp ? 0.55 + Math.sin(Date.now() / 300) * 0.1 : hud.dmgT > 0 ? hud.dmgT * 0.4 : 0,
-          background: "radial-gradient(ellipse at center, transparent 45%, rgba(150,30,20,0.85) 100%)",
-        }}
-      />
-
       <TopLeft hud={hud} />
       <TopRight hud={hud} />
       <TopCenter hud={hud} />
@@ -46,6 +38,14 @@ export function PlayHud({ hud }: { hud: HudState }) {
       {hud.dmgT > 0 && <DamageArc dir={hud.dmgDir} t={hud.dmgT} />}
 
       <Toasts hud={hud} />
+      {hud.caption && (
+        <div
+          role="status"
+          className="pointer-events-none absolute bottom-[12rem] left-1/2 -translate-x-1/2 whitespace-nowrap rounded-xs bg-bg/80 px-3 py-1.5 font-display text-sm tracking-wide text-fg sm:bottom-40"
+        >
+          {hud.caption}
+        </div>
+      )}
       {hud.interact && hud.phase !== "build" && (
         <div className="pointer-events-none absolute bottom-[8.5rem] left-1/2 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-sm border border-border bg-bg/75 px-3 py-2 backdrop-blur-sm sm:bottom-28">
           {hud.interactKey && !hud.coarse && <Kbd className="text-accent">{hud.interactKey}</Kbd>}
@@ -240,6 +240,7 @@ function Crosshair({ hud }: { hud: HudState }) {
   const gap = hud.ads ? 3 : 7 + (hud.weaponId === "shotgun" ? 8 : 0);
   const hit = hud.hitT > 0;
   const kill = hud.killT > 0;
+  const head = hud.hitT > 0.14;
   const color = kill ? "bg-danger" : "bg-fg";
   return (
     <div className="pointer-events-none absolute left-1/2 top-[46%] -translate-x-1/2 -translate-y-1/2">
@@ -256,9 +257,9 @@ function Crosshair({ hud }: { hud: HudState }) {
           </>
         )}
         {(hit || kill) && (
-          <span className="absolute inset-0 flex items-center justify-center">
-            <span className={cx("absolute h-4 w-0.5 rotate-45", kill ? "bg-danger" : "bg-fg")} />
-            <span className={cx("absolute h-4 w-0.5 -rotate-45", kill ? "bg-danger" : "bg-fg")} />
+          <span className={cx("absolute inset-0 flex items-center justify-center", head && "scale-150")}>
+            <span className={cx("absolute h-4 w-0.5 rotate-45", kill || head ? "bg-danger" : "bg-fg")} />
+            <span className={cx("absolute h-4 w-0.5 -rotate-45", kill || head ? "bg-danger" : "bg-fg")} />
           </span>
         )}
         {hud.reloading > 0 && (
@@ -395,6 +396,52 @@ function WeaponBar({ hud }: { hud: HudState }) {
           );
         })}
       </div>
+    </div>
+  );
+}
+
+/** Photo mode chrome: a drag surface for touch orbiting, and Save / Leave buttons. */
+function PhotoHint({ coarse }: { coarse: boolean }) {
+  const last = useRef<{ x: number; y: number } | null>(null);
+  return (
+    <>
+      {coarse && (
+        <div
+          className="absolute inset-0 touch-none"
+          onPointerDown={(e) => {
+            last.current = { x: e.clientX, y: e.clientY };
+            (e.target as HTMLElement).setPointerCapture(e.pointerId);
+          }}
+          onPointerMove={(e) => {
+            const l = last.current;
+            if (!l) return;
+            send({ type: "touchLook", dx: e.clientX - l.x, dy: e.clientY - l.y });
+            last.current = { x: e.clientX, y: e.clientY };
+          }}
+          onPointerUp={() => (last.current = null)}
+          onPointerCancel={() => (last.current = null)}
+        />
+      )}
+      <div className="absolute bottom-5 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-sm bg-bg/70 p-1.5 backdrop-blur-sm">
+        <p className="hidden px-2 font-mono text-[11px] text-muted sm:block">
+          {coarse ? "Drag to orbit" : "Move the mouse to orbit · scroll to zoom"}
+        </p>
+        <button type="button" onClick={() => send({ type: "photoSave" })} className="min-h-10 rounded-xs bg-accent px-3 font-display text-sm text-accent-fg">
+          Save picture{coarse ? "" : " · Enter"}
+        </button>
+        <button type="button" onClick={() => send({ type: "photo" })} className="min-h-10 rounded-xs border border-border-strong px-3 font-display text-sm">
+          Leave{coarse ? "" : " · P"}
+        </button>
+      </div>
+    </>
+  );
+}
+
+/** Frame-time overlay (Settings → Graphics → Performance overlay). */
+export function PerfOverlay({ perf }: { perf: HudState["perf"] }) {
+  return (
+    <div className="pointer-events-none absolute left-1/2 top-0.5 z-50 -translate-x-1/2 whitespace-nowrap rounded-xs bg-black/60 px-2 py-0.5 font-mono text-[10px] leading-4 text-white/90">
+      {perf.fps} fps · {perf.ms} ms · {perf.res} ({Math.round(perf.scale * 100)}%) · {perf.draws} draws · {(perf.tris / 1000).toFixed(0)}k tris
     </div>
   );
 }

@@ -151,6 +151,8 @@ export type HudState = {
   /** Boot progress 0..1 while shaders and textures are prepared. */
   boot: number;
   bootLabel: string;
+  /** Photo mode: HUD hidden, time frozen, free orbit camera. */
+  photo: boolean;
 };
 
 export const emptyStats: Stats = {
@@ -234,6 +236,7 @@ export const initialHud: HudState = {
   caption: "",
   boot: 0,
   bootLabel: "",
+  photo: false,
 };
 
 export const useGameStore = create<HudState>(() => ({ ...initialHud }));
@@ -271,7 +274,9 @@ export type Cmd =
   | { type: "touchSprint"; on: boolean }
   | { type: "touchJump" }
   | { type: "touchReload" }
-  | { type: "touchInteract" };
+  | { type: "touchInteract" }
+  | { type: "photo" }
+  | { type: "photoSave" };
 
 export const cmdQueue: Cmd[] = [];
 export function send(cmd: Cmd): void {

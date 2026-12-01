@@ -174,8 +174,8 @@ export class Game {
   private input = new Input();
   private audio = new GameAudio();
   private world!: World;
-  private texgen: TexGen;
-  private terrain: Terrain;
+  private texgen!: TexGen;
+  private terrain!: Terrain;
   private lightPool: THREE.PointLight[] = [];
   private lightPoolT = 0;
   private pushV = new THREE.Vector3();
@@ -185,6 +185,7 @@ export class Game {
   private last = 0;
   private running = false;
   private disposed = false;
+  private booted = false;
   private phase: Phase = "title";
   private pre: Phase = "playing";
   private rng!: () => number;
@@ -249,7 +250,7 @@ export class Game {
   private recruitTimer = 0;
 
   // Build mode
-  private ghost: THREE.Group;
+  private ghost!: THREE.Group;
   private ghostKind: BuildId | null = null;
   private buildId: BuildId | null = null;
   private buildYaw = 0;
@@ -258,7 +259,7 @@ export class Game {
   private buildBlock = "";
   private ghostX = 0;
   private ghostZ = 0;
-  private homeRing: THREE.Mesh;
+  private homeRing!: THREE.Mesh;
   private matOk = new THREE.MeshBasicMaterial({ color: 0x9ccf6a, transparent: true, opacity: 0.45, depthWrite: false });
   private matBad = new THREE.MeshBasicMaterial({ color: 0xd8573c, transparent: true, opacity: 0.45, depthWrite: false });
 
@@ -311,7 +312,7 @@ export class Game {
   private col = { x: 0, z: 0, hit: null as Structure | null, blocked: false };
 
   // FX
-  private muzLight: THREE.PointLight;
+  private muzLight!: THREE.PointLight;
   private playerRig!: Character;
   private pvx = 0;
   private pvz = 0;
@@ -324,7 +325,7 @@ export class Game {
   private animFrame = 0;
   private muzzleV = new THREE.Vector3();
   private groundFn = (x: number, z: number) => this.terrain.heightAt(x, z);
-  private fireLight: THREE.PointLight;
+  private fireLight!: THREE.PointLight;
   private spits: Spit[] = [];
   private fx!: Particles;
   private worldEmitters: Emitter[] = [];
@@ -333,6 +334,11 @@ export class Game {
   private walkVX = 0;
   private walkVZ = 0;
   private hitStop = 0;
+  private photo = false;
+  private photoYaw = 0;
+  private photoPitch = 0.25;
+  private photoDist = 4;
+  private photoSaveReq = false;
   private flow = new FlowField();
   private rain!: Rain;
   private flowDirty = true;
@@ -383,11 +389,30 @@ export class Game {
 
     this.seed = (Math.random() * 1e9) | 0;
     this.rng = mulberry32(this.seed);
+    this.skySys = new SkySystem(this.renderer, this.sun, this.hemi, this.scene);
+    this.post = new PostFX(this.renderer, this.settings.gfx);
+  }
+
+  /**
+   * Heavy start-up work, split into stages that yield to the browser so the loading screen
+   * can show progress: textures, terrain, the valley, characters, then shader compilation.
+   */
+  async boot(progress: (p: number, label: string) => void = () => {}): Promise<void> {
+    const pause = async () => {
+      await new Promise<void>((r) => setTimeout(r, 0));
+      if (this.disposed) throw new Error("boot cancelled");
+    };
+    progress(0.04, "Mixing paint");
+    await pause();
     this.texgen = new TexGen(this.renderer, this.settings.gfx.texRes);
     initMats(this.texgen);
+    progress(0.28, "Raising the hills");
+    await pause();
     this.terrain = new Terrain(this.texgen);
     this.terrain.mesh.castShadow = this.settings.gfx.shadows >= 2;
     this.scene.add(this.terrain.mesh);
+    progress(0.48, "Building the valley");
+    await pause();
     this.world = buildWorld(this.scene, this.seed, this.worldCtx());
     for (let i = 0; i < 4; i++) {
       const pl = new THREE.PointLight(0xffc27a, 0, 18, 1.8);
@@ -396,9 +421,9 @@ export class Game {
       this.lightPool.push(pl);
     }
     this.staticLootCount = this.world.loots.length;
-    this.skySys = new SkySystem(this.renderer, this.sun, this.hemi, this.scene);
-    this.post = new PostFX(this.renderer, this.settings.gfx);
 
+    progress(0.68, "Waking the dead");
+    await pause();
     this.playerRig = new Character("player", { skin: 0xd0a47c, top: 0x5e6e4a, bottom: 0x3e4a62, hair: 0x2a2018, seed: 7 });
     this.playerRig.setWeapon("pistol");
     this.player = this.playerRig.root;
@@ -447,11 +472,26 @@ export class Game {
       this.captionText = `${pan < -0.2 ? "◀  " : ""}${text}${pan > 0.2 ? "  ▶" : ""}`;
       this.captionT = 2.6;
     };
-    this.input.attach(canvas);
+    this.input.attach(this.canvas);
     this.applySettings(this.settings);
     this.fit();
     window.addEventListener("resize", this.onResize);
-
+    progress(0.84, "Compiling shaders");
+    await pause();
+    try {
+      // Parallel compile where the GPU supports it; otherwise compile up front synchronously.
+      if (this.renderer.extensions.has("KHR_parallel_shader_compile")) {
+        await this.renderer.compileAsync(this.scene, this.camera);
+        await this.renderer.compileAsync(this.skySys.scene, this.skySys.camera);
+      } else {
+        this.renderer.compile(this.scene, this.camera);
+        this.renderer.compile(this.skySys.scene, this.skySys.camera);
+      }
+    } catch {
+      /* compiled lazily on first draw instead */
+    }
+    progress(1, "Ready");
+    this.booted = true;
     if (import.meta.env.DEV) (window as unknown as { __game?: unknown }).__game = this;
     window.__controlsTest = {
       getYaw: () => (this.driving ? this.driveYaw : this.bodyYaw),
@@ -493,6 +533,7 @@ export class Game {
         spos: this.survivors.map((s) => `${s.name}@${Math.round(s.x)},${Math.round(s.z)}`),
       }),
     };
+
   }
 
   start(): void {
@@ -517,6 +558,12 @@ export class Game {
     window.removeEventListener("resize", this.onResize);
     this.input.dispose();
     this.audio.dispose();
+    if (!this.booted) {
+      this.post.dispose();
+      this.skySys.dispose();
+      this.renderer.dispose();
+      return;
+    }
     this.world.dispose();
     this.fx.dispose();
     this.rain.dispose();
@@ -586,8 +633,12 @@ export class Game {
       this.input.clearEdges();
       this.acc -= FIXED;
     }
-    this.visuals(dt);
+    this.visuals(this.photo ? 0 : dt);
     this.post.render(this.scene, this.camera, this.skySys, dt, this.time);
+    if (this.photoSaveReq) {
+      this.photoSaveReq = false;
+      this.savePhoto();
+    }
     this.syncHud();
     this.input.endFrame(dt);
   };
@@ -728,6 +779,12 @@ export class Game {
           break;
         case "touchInteract":
           this.input.just.add("KeyE");
+          break;
+        case "photo":
+          if (this.photo || (this.phase === "playing" && !this.driving)) this.togglePhoto();
+          break;
+        case "photoSave":
+          if (this.photo) this.photoSaveReq = true;
           break;
       }
     }
@@ -1270,6 +1327,10 @@ export class Game {
 
   private fixed(dt: number): void {
     this.drain();
+    if (this.photo) {
+      this.photoInput();
+      return;
+    }
     this.time += dt;
     if (this.input.lostLock) {
       this.input.lostLock = false;
@@ -1324,6 +1385,7 @@ export class Game {
     if (just.has("Tab") || just.has("KeyT")) this.openPanel("settle");
     if (just.has("KeyM") || pad?.map) this.openPanel("map");
     if (just.has("KeyI")) this.openPanel("inventory");
+    if (just.has("KeyP") && this.phase === "playing" && !this.driving) this.togglePhoto();
     if (just.has("Digit1")) this.switchWeapon("knife");
     if (just.has("Digit2")) this.switchWeapon("pistol");
     if (just.has("Digit3")) this.switchWeapon("shotgun");
@@ -1418,6 +1480,43 @@ export class Game {
     this.player.visible = !this.driving;
     this.flashT = Math.max(0, this.flashT - dt);
     this.updateFx(dt);
+  }
+
+  private togglePhoto(): void {
+    this.photo = !this.photo;
+    if (this.photo) {
+      this.photoYaw = this.camYaw + Math.PI;
+      this.photoPitch = 0.2;
+      this.photoDist = 4;
+      this.ads = false;
+    }
+    this.audio.ui();
+  }
+
+  /** Photo mode: time is frozen; look orbits the camera, scroll zooms. */
+  private photoInput(): void {
+    const just = this.input.just;
+    if (just.has("KeyP") || just.has("Escape")) {
+      this.togglePhoto();
+      return;
+    }
+    if (just.has("Enter")) this.photoSaveReq = true;
+    const look = this.input.consumeLook(this.settings.sens, this.settings.invertY);
+    this.photoYaw -= look.x;
+    this.photoPitch = Math.max(-0.2, Math.min(1.3, this.photoPitch + look.y));
+    if (this.input.wheel) this.photoDist = Math.max(1.4, Math.min(14, this.photoDist * (this.input.wheel > 0 ? 1.12 : 0.89)));
+  }
+
+  private savePhoto(): void {
+    this.canvas.toBlob((blob) => {
+      if (!blob) return;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `kindling-day${this.day}-${Date.now()}.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }, "image/png");
+    this.toast("Photo saved", "good");
   }
 
   private isNight(): boolean {
@@ -3597,6 +3696,23 @@ export class Game {
     const lbTarget = dead || this.phase === "won" || this.letterboxT > 0 ? 1 : 0;
     this.letterboxK += (lbTarget - this.letterboxK) * Math.min(1, dt * 2.5);
     this.post.params.letterbox = this.letterboxK;
+    if (this.photo) {
+      const r = this.photoDist;
+      const cp = Math.cos(this.photoPitch);
+      this.camPos.set(
+        this.px + Math.sin(this.photoYaw) * cp * r,
+        this.py + 1.2 + Math.sin(this.photoPitch) * r,
+        this.pz + Math.cos(this.photoYaw) * cp * r,
+      );
+      this.camPos.y = Math.max(this.camPos.y, this.groundY(this.camPos.x, this.camPos.z) + 0.3);
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.px, this.py + 1.1, this.pz);
+      this.post.params.dofAmount = 0.5;
+      this.post.params.focus = r;
+      this.post.params.letterbox = 0;
+      this.drawMaps();
+      return;
+    }
     if (dead) {
       // Slow orbit around the body.
       this.deathCamA += dt * 0.22;
@@ -3874,6 +3990,7 @@ export class Game {
       hasKitchen: this.has("kitchen"),
       deathReason: this.deathReason,
       caption: this.captionT > 0 ? this.captionText : "",
+      photo: this.photo,
       ...this.perfPatch(),
     });
   }

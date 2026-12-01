@@ -417,8 +417,9 @@ export class Foliage {
     g.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
     g.setAttribute("aT", new THREE.Float32BufferAttribute(ts, 1));
     g.setIndex(idx);
-    const grid = [0, 80, 120, 170][density]!;
-    const radius = [0, 20, 28, 38][density]!;
+    // Clump grid per density: ~150k / 330k / 770k blade triangles around the camera.
+    const grid = [0, 70, 105, 160][density]!;
+    const radius = [0, 18, 26, 36][density]!;
     g.instanceCount = grid * grid;
     const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0, side: THREE.DoubleSide });
     const grassSet = gen.get("grass");
