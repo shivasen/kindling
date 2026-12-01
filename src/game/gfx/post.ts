@@ -768,7 +768,7 @@ export class PostFX {
       uWB: { value: new THREE.Color(1, 1, 1) },
       uContrast: { value: 1 },
       uSat: { value: 1 },
-      uLookPow: { value: 1.12 },
+      uLookPow: { value: 1.3 },
       uLift: { value: new THREE.Color(0, 0, 0) },
       uGain: { value: new THREE.Color(1, 1, 1) },
       uShadowTint: { value: new THREE.Color(1, 1, 1) },
@@ -1084,7 +1084,7 @@ export class PostFX {
     (g.uShadowTint!.value as THREE.Color).copy(p.shadowTint);
     (g.uHighTint!.value as THREE.Color).copy(p.highTint);
     g.uVignette!.value = p.vignette;
-    g.uGrain!.value = cfg.filmic ? 0.022 : 0;
+    g.uGrain!.value = cfg.filmic ? 0.012 : 0;
     g.uCA!.value = cfg.filmic ? 0.55 : 0;
     g.uTime!.value = time;
     g.uLowHealth!.value = p.lowHealth;

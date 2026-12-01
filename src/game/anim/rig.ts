@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import type { WeaponId, ZombieKind } from "../config";
 import { clothMat, mats, skinMat, zombieSkinMat } from "../mats";
-import { B, BIND, PARENT, SLOT, buildBody, buildSkeleton, type BodySpec } from "./body";
+import { B, BIND, PARENT, SLOT, bodyTemplates, buildBody, buildSkeleton } from "./body";
+import { weaponParts } from "../gfx/weapons";
 
 /**
  * Procedural character animation.
@@ -81,24 +82,87 @@ function smooth01(t: number): number {
 }
 
 // ── Templates and materials ──
-const templates = new Map<string, THREE.BufferGeometry>();
-function template(key: string, spec: BodySpec): THREE.BufferGeometry {
+const SPECS = new Map(bodyTemplates().map((t) => [t.key, t.spec]));
+const templates = new Map<string, [THREE.BufferGeometry, THREE.BufferGeometry]>();
+let nearScale: number | null = 1.15;
+/** Near-model detail as a voxel scale (1 = finest), or null to use the far model up close too. */
+export function setBodyDetail(q: number | null): void {
+  nearScale = q;
+}
+/** Near and far body models for a template, built once and shared. */
+function template(key: string): [THREE.BufferGeometry, THREE.BufferGeometry] {
   let g = templates.get(key);
-  if (!g) templates.set(key, (g = buildBody(spec)));
+  if (!g) {
+    const spec = SPECS.get(key)!;
+    const far = buildBody(spec, 1);
+    templates.set(key, (g = [nearScale === null ? far : buildBody(spec, 0, nearScale), far]));
+  }
   return g;
 }
 
-const ZSPEC: Record<ZombieKind, { spec: BodySpec; scale: number }> = {
-  walker: { spec: { zombie: true, hair: "short", torn: 0.35, bareArms: true, seed: 3 }, scale: 1 },
-  runner: { spec: { zombie: true, hair: "bald", torn: 0.25, bulk: 0.88, seed: 5 }, scale: 0.97 },
-  crawler: { spec: { zombie: true, hair: "long", torn: 0.5, bareArms: true, bulk: 0.9, seed: 9 }, scale: 0.95 },
-  screamer: { spec: { zombie: true, hair: "long", torn: 0.3, bulk: 0.85, seed: 11 }, scale: 1.0 },
-  spitter: { spec: { zombie: true, hair: "bald", torn: 0.4, belly: true, bareArms: true, seed: 13 }, scale: 1.0 },
-  brute: { spec: { zombie: true, hair: "bald", torn: 0.55, bulk: 1.45, bareArms: true, seed: 17 }, scale: 1.3 },
-  armored: { spec: { zombie: true, hair: "short", armor: true, torn: 0.1, bulk: 1.1, seed: 19 }, scale: 1.05 },
-};
+type Packed = { attrs: Record<string, { array: ArrayLike<number>; itemSize: number }>; index: ArrayLike<number>; groups: { start: number; count: number; materialIndex: number }[] };
+function unpack(p: Packed): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  for (const [name, a] of Object.entries(p.attrs)) g.setAttribute(name, new THREE.BufferAttribute(a.array as Float32Array, a.itemSize));
+  g.setIndex(new THREE.BufferAttribute(p.index as Uint32Array, 1));
+  for (const gr of p.groups) g.addGroup(gr.start, gr.count, gr.materialIndex);
+  g.computeBoundingSphere();
+  g.userData.shared = true;
+  return g;
+}
 
-const eyeHuman = new THREE.MeshStandardMaterial({ color: 0x0c0a08, roughness: 0.15, metalness: 0 });
+/**
+ * Build every body template in a worker while the rest of the game loads. Resolves when
+ * all have arrived; on any failure it resolves early and the rest are built on demand.
+ */
+export function prefetchBodies(): Promise<void> {
+  return new Promise((resolve) => {
+    const jobs = bodyTemplates()
+      .filter((t) => !templates.has(t.key))
+      .map((t) => ({ key: t.key, spec: t.spec, near: nearScale }));
+    if (!jobs.length || typeof Worker === "undefined") return resolve();
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL("./bodyWorker.ts", import.meta.url), { type: "module" });
+    } catch {
+      return resolve();
+    }
+    worker.onmessage = (e: MessageEvent<{ done?: boolean; key: string; far: Packed; near: Packed | null }>) => {
+      const m = e.data;
+      if (m.done) {
+        worker.terminate();
+        return resolve();
+      }
+      if (!templates.has(m.key)) {
+        const far = unpack(m.far);
+        templates.set(m.key, [m.near ? unpack(m.near) : far, far]);
+      }
+    };
+    worker.onerror = () => {
+      worker.terminate();
+      resolve();
+    };
+    worker.postMessage({ jobs });
+  });
+}
+
+/** Characters farther than this from the camera switch to their far model (set per preset). */
+let LOD_DIST = 12;
+export function setLodDistance(d: number): void {
+  LOD_DIST = d;
+}
+const lodCenter = new THREE.Vector3(0, -1e4, 0);
+/** Called once per frame with the camera position. */
+export function setLodCenter(v: THREE.Vector3): void {
+  lodCenter.copy(v);
+}
+
+/** Overall size per zombie type (their body templates live in body.ts). */
+const ZSCALE: Record<ZombieKind, number> = { walker: 1, runner: 0.97, crawler: 0.95, screamer: 1, spitter: 1, brute: 1.3, armored: 1.05 };
+
+const eyeHuman = new THREE.MeshStandardMaterial({ color: 0x1c1208, roughness: 0.12, metalness: 0 });
+const whiteHuman = new THREE.MeshStandardMaterial({ color: 0xd8d2c8, roughness: 0.2, metalness: 0 });
+const whiteZombie = new THREE.MeshStandardMaterial({ color: 0x9a8a5a, roughness: 0.35, metalness: 0 });
 const eyeZombie = new THREE.MeshStandardMaterial({ color: 0x401008, emissive: 0xff5520, emissiveIntensity: 2.6, roughness: 0.4 });
 const hairCache = new Map<number, THREE.MeshStandardMaterial>();
 function hairMat(c: number): THREE.MeshStandardMaterial {
@@ -108,15 +172,6 @@ function hairMat(c: number): THREE.MeshStandardMaterial {
 }
 
 // ── Weapons ──
-function part(g: THREE.Group, geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0): THREE.Mesh {
-  const m = new THREE.Mesh(geo, mat);
-  m.position.set(x, y, z);
-  m.rotation.set(rx, ry, rz);
-  m.castShadow = true;
-  g.add(m);
-  return m;
-}
-
 function marker(g: THREE.Group, name: string, x: number, y: number, z: number): void {
   const o = new THREE.Object3D();
   o.name = name;
@@ -146,57 +201,25 @@ function muzzleFlash(g: THREE.Group, z: number, size: number): void {
 export function makeWeapon(id: WeaponId): THREE.Group {
   const g = new THREE.Group();
   g.name = id;
-  const gm = mats.gunMetal;
-  const pol = mats.polymer;
-  const wood = mats.stock;
+  const lib = { gunMetal: mats.gunMetal, polymer: mats.polymer, stock: mats.stock, boot: mats.boot, blade: mats.blade };
+  for (const p of weaponParts(id)) {
+    const m = new THREE.Mesh(p.geo, lib[p.mat]);
+    m.castShadow = true;
+    g.add(m);
+  }
   if (id === "pistol") {
-    part(g, new THREE.BoxGeometry(0.03, 0.032, 0.19), gm, 0, 0.035, -0.06);
-    part(g, new THREE.BoxGeometry(0.028, 0.026, 0.17), pol, 0, 0.008, -0.05);
-    part(g, new THREE.BoxGeometry(0.028, 0.105, 0.045), pol, 0, -0.045, 0.012, 0.22);
-    part(g, new THREE.TorusGeometry(0.018, 0.004, 4, 8, Math.PI), pol, 0, -0.006, -0.025, 0, Math.PI / 2, Math.PI);
-    part(g, new THREE.BoxGeometry(0.006, 0.01, 0.012), gm, 0, 0.056, -0.145);
-    part(g, new THREE.BoxGeometry(0.02, 0.01, 0.012), gm, 0, 0.056, 0.02);
     marker(g, "grip", 0, -0.04, 0.015);
     marker(g, "fore", 0.012, -0.05, 0.0);
     muzzleFlash(g, -0.17, 0.16);
   } else if (id === "shotgun") {
-    part(g, new THREE.CylinderGeometry(0.014, 0.014, 0.62, 10), gm, 0, 0.03, -0.38, Math.PI / 2);
-    part(g, new THREE.CylinderGeometry(0.012, 0.012, 0.5, 10), gm, 0, 0.002, -0.33, Math.PI / 2);
-    part(g, new THREE.BoxGeometry(0.045, 0.06, 0.2), gm, 0, 0.012, -0.03);
-    part(g, new THREE.CylinderGeometry(0.022, 0.022, 0.16, 10), wood, 0, 0.002, -0.34, Math.PI / 2);
-    part(g, new THREE.BoxGeometry(0.04, 0.06, 0.12), wood, 0, -0.025, 0.1, -0.35);
-    part(g, new THREE.BoxGeometry(0.042, 0.075, 0.24), wood, 0, -0.04, 0.26, -0.1);
-    part(g, new THREE.BoxGeometry(0.044, 0.1, 0.02), mats.boot, 0, -0.05, 0.385, -0.1);
     marker(g, "grip", 0, -0.045, 0.1);
     marker(g, "fore", 0, -0.015, -0.34);
     muzzleFlash(g, -0.7, 0.32);
   } else if (id === "rifle") {
-    part(g, new THREE.BoxGeometry(0.04, 0.07, 0.26), gm, 0, 0.02, -0.06);
-    part(g, new THREE.CylinderGeometry(0.009, 0.011, 0.32, 8), gm, 0, 0.03, -0.38, Math.PI / 2);
-    part(g, new THREE.BoxGeometry(0.048, 0.055, 0.2), pol, 0, 0.022, -0.27);
-    part(g, new THREE.BoxGeometry(0.03, 0.13, 0.05), pol, 0, -0.07, -0.08, -0.25);
-    part(g, new THREE.BoxGeometry(0.032, 0.1, 0.042), pol, 0, -0.045, 0.06, 0.25);
-    part(g, new THREE.BoxGeometry(0.035, 0.06, 0.22), pol, 0, 0.005, 0.2);
-    part(g, new THREE.BoxGeometry(0.04, 0.09, 0.03), mats.boot, 0, -0.005, 0.31);
-    part(g, new THREE.BoxGeometry(0.02, 0.035, 0.07), gm, 0, 0.072, -0.03);
-    part(g, new THREE.BoxGeometry(0.008, 0.03, 0.01), gm, 0, 0.065, -0.36);
     marker(g, "grip", 0, -0.04, 0.055);
     marker(g, "fore", 0, -0.005, -0.27);
     muzzleFlash(g, -0.56, 0.24);
-  } else {
-    part(g, new THREE.BoxGeometry(0.024, 0.11, 0.03), mats.boot, 0, -0.04, 0);
-    part(g, new THREE.BoxGeometry(0.05, 0.012, 0.035), gm, 0, 0.018, 0);
-    const blade = new THREE.Shape();
-    blade.moveTo(-0.012, 0);
-    blade.lineTo(0.012, 0);
-    blade.lineTo(0.008, 0.15);
-    blade.lineTo(-0.012, 0.19);
-    blade.closePath();
-    const bg = new THREE.ExtrudeGeometry(blade, { depth: 0.003, bevelEnabled: false });
-    bg.translate(0, 0.022, -0.0015);
-    part(g, bg, mats.blade, 0, 0, 0);
-    marker(g, "grip", 0, -0.04, 0);
-  }
+  } else marker(g, "grip", 0, -0.04, 0);
   g.scale.setScalar(id === "knife" ? 1.2 : 1.12);
   return g;
 }
@@ -204,6 +227,7 @@ export function makeWeapon(id: WeaponId): THREE.Group {
 export class Character {
   readonly root = new THREE.Group();
   readonly mesh: THREE.SkinnedMesh;
+  private meshFar: THREE.SkinnedMesh;
   readonly bones: THREE.Bone[];
   readonly kind: CharKind;
   readonly scale: number;
@@ -246,17 +270,13 @@ export class Character {
   constructor(kind: CharKind, look: Look) {
     this.kind = kind;
     const zombie = kind !== "player" && kind !== "survivor";
-    let geo: THREE.BufferGeometry;
+    let geo: [THREE.BufferGeometry, THREE.BufferGeometry];
     let scale = 1;
-    if (kind === "player") geo = template("player", { backpack: true, jacket: true, hair: "beanie" });
-    else if (kind === "survivor") {
-      const v = look.seed % 4;
-      const hair = (["short", "cap", "long", "beanie"] as const)[v]!;
-      geo = template(`survivor-${v}`, { hair, jacket: v % 2 === 0, bareArms: v === 1 });
-    } else {
-      const z = ZSPEC[kind];
-      geo = template(`z-${kind}`, z.spec);
-      scale = z.scale;
+    if (kind === "player") geo = template("player");
+    else if (kind === "survivor") geo = template(`survivor-${look.seed % 4}`);
+    else {
+      geo = template(`z-${kind}`);
+      scale = ZSCALE[kind];
     }
     this.scale = scale;
     const { bones, skeleton } = buildSkeleton();
@@ -271,15 +291,22 @@ export class Character {
     mList[SLOT.eyes] = zombie ? eyeZombie : eyeHuman;
     mList[SLOT.metal] = mats.metal;
     mList[SLOT.gear] = kind === "player" ? clothMat(0x4a4a34) : clothMat(0x3a3a3a);
-    this.mesh = new THREE.SkinnedMesh(geo, mList);
+    mList[SLOT.white] = zombie ? whiteZombie : whiteHuman;
+    this.mesh = new THREE.SkinnedMesh(geo[0], mList);
     this.mesh.add(bones[0]!);
     bones[0]!.updateMatrixWorld(true);
     this.mesh.bind(skeleton);
-    this.mesh.castShadow = true;
-    this.mesh.receiveShadow = true;
-    this.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.6);
-    this.mesh.frustumCulled = true;
-    this.fall.add(this.mesh);
+    // The far model shares the skeleton; only one of the two is drawn.
+    this.meshFar = new THREE.SkinnedMesh(geo[1], mList);
+    this.meshFar.bind(skeleton, this.mesh.bindMatrix);
+    this.meshFar.visible = false;
+    for (const m of [this.mesh, this.meshFar]) {
+      m.castShadow = true;
+      m.receiveShadow = true;
+      m.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.6);
+      m.frustumCulled = true;
+      this.fall.add(m);
+    }
     this.fall.scale.setScalar(scale);
     this.root.add(this.fall);
 
@@ -391,6 +418,11 @@ export class Character {
   update(a: AnimIn): void {
     const dt = Math.min(0.1, a.dt);
     this.t += dt;
+    const far = this.root.position.distanceToSquared(lodCenter) > LOD_DIST * LOD_DIST;
+    if (this.meshFar.visible !== far) {
+      this.meshFar.visible = far;
+      this.mesh.visible = !far;
+    }
     const zombie = this.kind !== "player" && this.kind !== "survivor";
     const k = this.kind;
 

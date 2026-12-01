@@ -441,7 +441,7 @@ export class SkySystem {
 
     // Fog: dawn mist pools in the low ground, rain and storms close the valley in.
     const mist = Math.max(0, 1 - Math.abs(tod - 0.235) / 0.045) * (weather === 0 ? 1 : 0.5);
-    const density = (0.0017 + mist * 0.006 + overcast * (weather === 2 ? 0.013 : 0.0055) + (1 - s.daylight) * 0.0012) * this.fogBoost;
+    const density = (0.0008 + mist * 0.006 + overcast * (weather === 2 ? 0.013 : 0.0045) + (1 - s.daylight) * 0.0012) * this.fogBoost;
     atmo.params[0] = density;
     atmo.params[1] = 0.055 + mist * 0.09;
     atmo.params[2] = 0;

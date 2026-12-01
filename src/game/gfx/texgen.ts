@@ -172,7 +172,7 @@ void S(vec2 uv, float h, out vec3 alb, out float rough, out float ao, out float 
   },
   asphalt: {
     hero: true,
-    normal: 1.4,
+    normal: 1.0,
     body: /* glsl */ `
 float H(vec2 uv) {
   float agg = kTileValue(uv * 220.0, vec2(220.0), 1.0);
@@ -182,9 +182,9 @@ float H(vec2 uv) {
 }
 void S(vec2 uv, float h, out vec3 alb, out float rough, out float ao, out float metal) {
   float agg = kTileValue(uv * 220.0, vec2(220.0), 1.0);
-  float stone = step(0.86, kTileValue(uv * 340.0, vec2(340.0), 9.0));
-  vec3 base = vec3(0.055, 0.056, 0.058) * (0.8 + agg * 0.4);
-  base = mix(base, vec3(0.2, 0.19, 0.18), stone * 0.6);
+  float stone = step(0.93, kTileValue(uv * 340.0, vec2(340.0), 9.0));
+  vec3 base = vec3(0.05, 0.051, 0.053) * (0.85 + agg * 0.3);
+  base = mix(base, vec3(0.16, 0.155, 0.15), stone * 0.35);
   float wear = kTileFbm(uv, 2.0, 4, 14.0);
   base = mix(base, vec3(0.13, 0.13, 0.125), smoothstep(0.45, 0.75, wear) * 0.65);
   float oil = smoothstep(0.66, 0.74, kTileFbm(uv, 4.0, 4, 17.0));
@@ -246,13 +246,13 @@ float H(vec2 uv) {
   float fy = fract(uv.y * 6.0);
   float lap = fy * 0.8 + 0.2;
   float lip = smoothstep(0.0, 0.03, fy);
-  float peel = smoothstep(0.55, 0.62, kTileFbm(uv, 4.0, 5, 3.0));
+  float peel = smoothstep(0.67, 0.72, kTileFbm(uv, 4.0, 5, 3.0));
   return lap * lip - peel * 0.08;
 }
 void S(vec2 uv, float h, out vec3 alb, out float rough, out float ao, out float metal) {
   float fy = fract(uv.y * 6.0);
   float peelN = kTileFbm(uv, 4.0, 5, 3.0);
-  float peel = smoothstep(0.55, 0.62, peelN);
+  float peel = smoothstep(0.67, 0.72, peelN);
   vec3 paint = vec3(0.78, 0.76, 0.71) * (0.9 + kTileFbm(uv, 8.0, 3, 5.0) * 0.15);
   float dirt = smoothstep(0.3, 1.0, kTileFbm(vec2(uv.x * 6.0, uv.y), 6.0, 3, 8.0)) * 0.25;
   vec3 wood = mix(vec3(0.28, 0.22, 0.16), vec3(0.4, 0.36, 0.3), kTileValue(vec2(uv.x * 3.0, uv.y * 400.0), vec2(3.0, 400.0), 2.0));
@@ -406,20 +406,21 @@ void S(vec2 uv, float h, out vec3 alb, out float rough, out float ao, out float 
     normal: 1.4,
     body: /* glsl */ `
 float H(vec2 uv) {
-  float chip = smoothstep(0.6, 0.64, kTileFbm(uv, 5.0, 5, 2.0));
-  return 0.7 - chip * 0.15 + kTileFbm(uv, 30.0, 3, 1.0) * 0.04;
+  float chip = smoothstep(0.7, 0.73, kTileFbm(uv, 9.0, 5, 2.0));
+  return 0.7 - chip * 0.15 + kTileFbm(uv, 30.0, 3, 1.0) * 0.03;
 }
 void S(vec2 uv, float h, out vec3 alb, out float rough, out float ao, out float metal) {
-  float chipN = kTileFbm(uv, 5.0, 5, 2.0);
-  float chip = smoothstep(0.6, 0.64, chipN);
-  float rust = smoothstep(0.66, 0.72, chipN);
-  vec3 paint = uColorA * (0.85 + kTileFbm(uv, 6.0, 4, 3.0) * 0.2);
-  float dust = smoothstep(0.4, 0.9, kTileFbm(uv, 3.0, 3, 9.0)) * 0.3;
+  // Mostly sound paint: small chips, a little rust in the worst of them, light dust.
+  float chipN = kTileFbm(uv, 9.0, 5, 2.0);
+  float chip = smoothstep(0.7, 0.73, chipN);
+  float rust = smoothstep(0.77, 0.81, chipN);
+  vec3 paint = uColorA * (0.9 + kTileFbm(uv, 6.0, 4, 3.0) * 0.12);
+  float dust = smoothstep(0.5, 0.9, kTileFbm(uv, 3.0, 3, 9.0)) * 0.2;
   paint = mix(paint, vec3(0.45, 0.42, 0.37), dust);
   vec3 primer = vec3(0.35, 0.36, 0.37);
   vec3 rustC = vec3(0.36, 0.15, 0.05);
   alb = mix(mix(paint, primer, chip), rustC, rust);
-  rough = mix(0.45 + dust * 0.4, 0.9, chip);
+  rough = mix(0.3 + dust * 0.4, 0.9, chip);
   ao = 1.0 - chip * 0.2;
   metal = (chip - rust) * 0.8;
 }`,

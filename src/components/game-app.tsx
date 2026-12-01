@@ -99,7 +99,7 @@ export function GameApp() {
       {ready && p === "event" && <EventModal hud={hud} />}
       {ready && p === "paused" && <PauseMenu hud={hud} />}
       {ready && (p === "dead" || p === "won") && <EndScreen hud={hud} />}
-      {ready && hud.settings.gfx.perfHud && <PerfOverlay perf={hud.perf} />}
+      {ready && hud.settings.gfx.perfHud && hud.phase !== "title" && <PerfOverlay perf={hud.perf} />}
     </div>
   );
 }

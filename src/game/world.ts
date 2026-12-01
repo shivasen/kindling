@@ -665,7 +665,7 @@ export function buildWorld(scene: THREE.Scene, seed: number, ctx: WorldCtx): Wor
       foliage.dispose();
       group.traverse((o) => {
         const m = o as THREE.Mesh;
-        if (m.isMesh) m.geometry.dispose();
+        if (m.isMesh && !m.geometry.userData.shared) m.geometry.dispose();
       });
     },
   };

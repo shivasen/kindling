@@ -92,6 +92,7 @@ import { atmo } from "./gfx/atmosphere";
 import { rayAabb } from "./world";
 import { FlowField } from "./ai/nav";
 import { Rain } from "./gfx/weather";
+import { prefetchBodies, setBodyDetail, setLodCenter, setLodDistance } from "./anim/rig";
 import { roadDist } from "./gfx/terrain";
 
 installAtmosphere();
@@ -403,6 +404,10 @@ export class Game {
       if (this.disposed) throw new Error("boot cancelled");
     };
     progress(0.04, "Mixing paint");
+    // Characters are sculpted in a worker while textures, terrain and the world are built.
+    const preset = this.settings.gfx.preset;
+    setBodyDetail(preset === "low" ? null : preset === "medium" ? 1.5 : preset === "high" ? 1.15 : 1);
+    const bodies = prefetchBodies();
     await pause();
     this.texgen = new TexGen(this.renderer, this.settings.gfx.texRes);
     initMats(this.texgen);
@@ -425,8 +430,9 @@ export class Game {
     this.staticLootCount = this.world.loots.length;
 
     progress(0.68, "Waking the dead");
+    await Promise.race([bodies, new Promise<void>((r) => setTimeout(r, 20000))]);
     await pause();
-    this.playerRig = new Character("player", { skin: 0xd0a47c, top: 0x5e6e4a, bottom: 0x3e4a62, hair: 0x2a2018, seed: 7 });
+    this.playerRig = new Character("player", { skin: 0xc49c84, top: 0x5e6e4a, bottom: 0x3e4a62, hair: 0x2a2018, seed: 7 });
     this.playerRig.setWeapon("pistol");
     this.player = this.playerRig.root;
     this.scene.add(this.player);
@@ -602,6 +608,8 @@ export class Game {
   private applySettings(s: Settings): void {
     const g = s.gfx;
     this.settings = s;
+    const lodDist: Record<string, number> = { low: 0, medium: 8, high: 12, ultra: 18, cinematic: 24 };
+    setLodDistance(lodDist[g.preset] ?? 12);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, g.pixelCap));
     const tier = g.shadows;
     this.renderer.shadowMap.enabled = tier > 0 || g.fireShadows;
@@ -2564,7 +2572,7 @@ export class Game {
       const x = Math.sin(id * 12.9898 + n * 78.233) * 43758.5453;
       return x - Math.floor(x);
     };
-    const skins = [0xe0b898, 0xc89a78, 0xa87a5a, 0x7a5238, 0xd8a888];
+    const skins = [0xd8b4a0, 0xc09884, 0x9c7864, 0x6e4e3c, 0xd0a894];
     const tops = [0x6a7e92, 0x8e5e50, 0x7a8c5e, 0xa08a66, 0x56708a, 0xa84a38, 0x7a7a66];
     const bottoms = [0x3e4a62, 0x5a5040, 0x404040, 0x6a6250];
     const hairs = [0x1a1410, 0x3a2414, 0x6a4a2a, 0xa08050, 0x8a8a88];
@@ -3572,13 +3580,14 @@ export class Game {
       1 + golden * 0.01 - night * 0.025,
       1 - golden * 0.1 + night * 0.12 + rain * 0.05,
     );
-    p.saturation = 1.12 + golden * 0.1 - night * 0.26 - rain * 0.2;
-    p.contrast = 1.05 + night * 0.06 - rain * 0.03;
+    // AgX is neutral by design; this look restores the punch a daylight scene should have.
+    p.saturation = 1.22 + golden * 0.08 - night * 0.3 - rain * 0.2;
+    p.contrast = 1.1 + night * 0.04 - rain * 0.04;
     p.shadowTint.setRGB(0.96, 0.99, 1.05);
     p.highTint.setRGB(1.03 + golden * 0.04, 1.0, 0.96 - golden * 0.05);
     p.lift.setRGB(0.006, 0.008, 0.016).multiplyScalar(0.35 + night * 0.65);
     p.gain.setRGB(1, 1, 1);
-    p.vignette = 0.3 + night * 0.12;
+    p.vignette = 0.22 + night * 0.12;
     const lightFromSun = st.elev > -3;
     p.sunDir.copy(lightFromSun ? st.sunDir : st.moonDir);
     p.sunColor.copy(lightFromSun ? st.glow : this.tmpColor.setRGB(0.4, 0.48, 0.7));
@@ -3662,6 +3671,7 @@ export class Game {
   }
 
   private visuals(dt: number): void {
+    setLodCenter(this.camera.position);
     this.updateLook(dt);
     this.animate(dt);
     this.updateLightPool(dt);

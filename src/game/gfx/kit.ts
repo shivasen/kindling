@@ -3,6 +3,7 @@ import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import type { Aabb } from "../config";
 import { labelTexture, matVC, type MatKey } from "../mats";
+import { carObject } from "./vehicles";
 import { boxUV } from "./texgen";
 
 /**
@@ -245,6 +246,8 @@ export function building(b: Bucket, s: BuildingSpec, ground: Ground): Aabb {
       return [(w / 2 + out) * f.nx, -t * f.nx] as const;
     };
     const rot = f.nz === 1 ? 0 : f.nz === -1 ? Math.PI : f.nx === 1 ? Math.PI / 2 : -Math.PI / 2;
+    // Openings on this face: [t0, t1, y0, y1], so wall boards can be cut around them.
+    const holes: [number, number, number, number][] = [];
     for (let fl = 0; fl < floors; fl++) {
       const y0 = base + fl * floorH;
       const shop = s.storefront && f.front && fl === 0;
@@ -275,6 +278,14 @@ export function building(b: Bucket, s: BuildingSpec, ground: Ground): Aabb {
           bx(winW + 0.3, 0.06, 0.18, 0, -fr - 0.06, 0.07),
         ];
         for (const g of frameParts) L.add("trim", xf(g, px, wy, pz, rot));
+        holes.push([t - winW / 2 - fr - 0.03, t + winW / 2 + fr + 0.03, wy - fr - 0.14, wy + winH + fr + 0.02]);
+        if (!boarded && !broken && !shop && rnd() < 0.7) {
+          // Curtains half drawn behind the frame, in a muted colour per window.
+          const cc = [0xb8a888, 0x8a9a8a, 0xa88a7a, 0x8a8aa0, 0xc8c0b0][Math.floor(rnd() * 5)]!;
+          const cw = winW * (0.2 + rnd() * 0.15);
+          for (const sd of [-1, 1]) L.add("canvasWhite", xf(bx(cw, winH * 0.96, 0.012, sd * (winW / 2 - cw / 2), 0.01, 0.024), px, wy, pz, rot), cc, false);
+          if (rnd() < 0.4) L.add("canvasWhite", xf(bx(winW, winH * (0.18 + rnd() * 0.25), 0.012, 0, winH * 0.62, 0.026), px, wy + winH * 0.2, pz, rot), cc, false);
+        }
         if (boarded) {
           for (let k = 0; k < 3; k++) {
             const g = bx(winW + 0.35, 0.2, 0.04, 0, 0, 0.1, 0, 0, (rnd() - 0.5) * 0.5);
@@ -291,6 +302,7 @@ export function building(b: Bucket, s: BuildingSpec, ground: Ground): Aabb {
       const [px, pz] = along(0, 0);
       const dh = Math.min(2.2, floorH - 0.3);
       L.add(s.storefront ? "darkGlass" : "planks", xf(bx(doorW, dh, 0.06, 0, 0, 0.0), px, base, pz, rot), s.storefront ? undefined : 0x6a4a3a);
+      holes.push([-doorW / 2 - 0.14, doorW / 2 + 0.14, base - 0.3, base + dh + 0.14]);
       for (const g of [
         bx(doorW + 0.2, 0.1, 0.12, 0, dh, 0.04),
         bx(0.1, dh, 0.12, -doorW / 2 - 0.05, 0, 0.04),
@@ -320,6 +332,30 @@ export function building(b: Bucket, s: BuildingSpec, ground: Ground): Aabb {
         L.add("trim", xf(bx(sw + 0.2, sw / 4 + 0.2, 0.08), bx2, sy - sw / 8 - 0.1, bz2, rot));
       }
     }
+    // Lap siding (horizontal) or board-and-batten (vertical) as real geometry, cut around openings.
+    if (s.wall === "siding" || s.wall === "planks") {
+      const [cx, cz] = along(0, 0);
+      const half = f.len / 2 - 0.09;
+      if (s.wall === "siding") {
+        for (let y = base + 0.04; y < base + h - 0.12; y += 0.2) {
+          let segs: [number, number][] = [[-half, half]];
+          for (const [a, b2, hy0, hy1] of holes) {
+            if (hy1 < y || hy0 > y + 0.2) continue;
+            segs = segs.flatMap(([p, q]): [number, number][] => (b2 <= p || a >= q ? [[p, q]] : [...(a > p ? [[p, a] as [number, number]] : []), ...(b2 < q ? [[b2, q] as [number, number]] : [])]));
+          }
+          for (const [p, q] of segs) if (q - p > 0.06) L.add(s.wall, xf(bx(q - p, 0.215, 0.03, (p + q) / 2, y, 0.02, 0, -0.16), cx, 0, cz, rot), tint);
+        }
+      } else {
+        for (let t = -half + 0.12; t < half; t += 0.32) {
+          let segs: [number, number][] = [[base + 0.02, base + h - 0.02]];
+          for (const [a, b2, hy0, hy1] of holes) {
+            if (t < a || t > b2) continue;
+            segs = segs.flatMap(([p, q]): [number, number][] => (hy1 <= p || hy0 >= q ? [[p, q]] : [...(hy0 > p ? [[p, hy0] as [number, number]] : []), ...(hy1 < q ? [[hy1, q] as [number, number]] : [])]));
+          }
+          for (const [p, q] of segs) if (q - p > 0.1) L.add(s.wall, xf(bx(0.075, q - p, 0.04, t, p, 0.02), cx, 0, cz, rot), tint);
+        }
+      }
+    }
   }
 
   // ── Roof ──
@@ -340,6 +376,17 @@ export function building(b: Bucket, s: BuildingSpec, ground: Ground): Aabb {
       xf(g, 0, (top + rise + yEave) / 2 + 0.08, (side * half) / 2, 0, side * a);
       if (!alongX) xf(g, 0, 0, 0, Math.PI / 2);
       L.add(roofMat, g);
+      if (roofMat === "shingles") {
+        // Shingle courses stepping up the slope, lower edges lifted so each row casts a line.
+        const yc = (top + rise + yEave) / 2 + 0.08;
+        for (let k = 0; k * 0.25 + 0.27 < slope; k++) {
+          const zl = side * (slope / 2 - k * 0.25 - 0.135);
+          const c = bx(len + ov * 2, 0.03, 0.27, 0, 0.08 - 0.005, zl, 0, -side * 0.07);
+          xf(c, 0, yc, (side * half) / 2, 0, side * a);
+          if (!alongX) xf(c, 0, 0, 0, Math.PI / 2);
+          L.add(roofMat, c);
+        }
+      }
       // Fascia board.
       const fz = side * (half - 0.04);
       const fg = bx(len + ov * 2, 0.22, 0.05, 0, yEave - 0.12, fz);
@@ -463,76 +510,15 @@ export function car(
   paint: MatKey,
   opts: { wrecked?: boolean; van?: boolean; tilt?: number } = {},
 ): Aabb {
-  const L = new Local();
   const L2 = opts.van ? 5.2 : 4.4;
   const W = opts.van ? 2.05 : 1.85;
-  // Side profile extruded across the width.
-  const sh = new THREE.Shape();
-  const hl = L2 / 2;
-  if (opts.van) {
-    sh.moveTo(-hl, 0.32);
-    sh.lineTo(hl, 0.32);
-    sh.lineTo(hl, 1.0);
-    sh.lineTo(hl - 0.5, 2.1);
-    sh.lineTo(-hl + 0.1, 2.15);
-    sh.lineTo(-hl, 2.0);
-  } else {
-    sh.moveTo(-hl, 0.34);
-    sh.lineTo(hl, 0.34);
-    sh.lineTo(hl, 0.82);
-    sh.lineTo(hl - 0.9, 0.95);
-    sh.lineTo(hl - 1.6, 1.42);
-    sh.lineTo(-hl + 1.1, 1.44);
-    sh.lineTo(-hl + 0.35, 0.98);
-    sh.lineTo(-hl, 0.92);
-  }
-  sh.closePath();
-  const body = new THREE.ExtrudeGeometry(sh, {
-    depth: W,
-    bevelEnabled: true,
-    bevelThickness: 0.06,
-    bevelSize: 0.06,
-    bevelSegments: 2,
-  });
-  body.translate(0, 0, -W / 2);
-  // Profile +x (the bonnet) becomes +z, matching the glass, lights and wheels below.
-  xf(body, 0, 0, 0, -Math.PI / 2);
   const bodyMat: MatKey = opts.wrecked && Math.sin(x * 3.1 + z) > 0.2 ? "rust" : paint;
-  L.add(bodyMat, body);
-  // Glass band.
-  if (opts.van) {
-    L.add("darkGlass", bx(W - 0.02, 0.62, 0.3, 0, 1.25, hl - 0.38, 0, -0.5));
-    L.add("darkGlass", bx(W + 0.14, 0.5, 1.2, 0, 1.4, hl - 1.4));
-  } else {
-    L.add("darkGlass", bx(W - 0.05, 0.42, 0.62, 0, 0.98, hl - 1.25, 0, -0.62));
-    L.add("darkGlass", bx(W + 0.12, 0.38, 1.85, 0, 1.0, -0.15));
-  }
-  // Wheels.
-  const wr = opts.van ? 0.4 : 0.36;
-  for (const [wx, wz] of [
-    [W / 2 - 0.05, hl - 0.8],
-    [-W / 2 + 0.05, hl - 0.8],
-    [W / 2 - 0.05, -hl + 0.85],
-    [-W / 2 + 0.05, -hl + 0.85],
-  ] as [number, number][]) {
-    const flat = opts.wrecked && Math.sin(wx * 9 + wz * 4 + x) > 0.4;
-    const t = new THREE.CylinderGeometry(wr, wr, 0.26, 14);
-    xf(t, wx, flat ? wr * 0.75 : wr, wz, 0, 0, Math.PI / 2, 1, 1, flat ? 0.8 : 1);
-    L.add("tire", t);
-    const rim = new THREE.CylinderGeometry(wr * 0.55, wr * 0.55, 0.28, 10);
-    xf(rim, wx, flat ? wr * 0.75 : wr, wz, 0, 0, Math.PI / 2);
-    L.add("metal", rim);
-  }
-  // Bumpers and lights.
-  L.add("darkMetal", bx(W + 0.1, 0.18, 0.16, 0, 0.36, hl + 0.02));
-  L.add("darkMetal", bx(W + 0.1, 0.18, 0.16, 0, 0.36, -hl - 0.02));
-  L.add("glass", bx(0.32, 0.12, 0.04, W / 2 - 0.3, 0.68, hl + 0.06));
-  L.add("glass", bx(0.32, 0.12, 0.04, -W / 2 + 0.3, 0.68, hl + 0.06));
-  L.add("paintRed", bx(0.3, 0.12, 0.04, W / 2 - 0.3, 0.72, -hl - 0.06));
-  L.add("paintRed", bx(0.3, 0.12, 0.04, -W / 2 + 0.3, 0.72, -hl - 0.06));
-  if (opts.van) L.add("paintRed", bx(W + 0.13, 0.14, L2 * 0.8, 0, 1.15, 0));
+  // Cars are separate LOD objects (not merged into the world) so distant ones stay cheap.
+  const obj = carObject(opts.van ? "van" : "sedan", bodyMat, !!opts.wrecked);
   const y = ground(x, z) + (opts.wrecked ? -0.05 : 0);
-  L.flush(b, x, y, z, ry);
+  obj.position.set(x, y, z);
+  obj.rotation.set(0, ry, opts.tilt ?? 0);
+  b.extras.push(obj);
   const c = Math.abs(Math.cos(ry));
   const sn = Math.abs(Math.sin(ry));
   const ew = (W * c + L2 * sn) / 2;
