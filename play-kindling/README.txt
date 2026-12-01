@@ -14,13 +14,28 @@ or 5173 and opens whichever it got.
 What's in this version
 ----------------------
 
-Night raids on the hearth, destructible walls, survivors with real jobs, a
-workshop, events with consequences, weather, saves (Continue from the title
-screen), a radio-mast ending, three difficulties, settings, gamepad and full
-touch controls. Press "How to play" on the title screen for the loop and keys.
+The graphics and feel upgrade:
+- A rebuilt renderer: HDR lighting, a sun and moon that cross the sky,
+  reflections lit by the sky, height fog, bloom, light shafts and depth of
+  field.
+- A sculpted valley with grass, forests, a river and a lake, detailed
+  buildings, rain and lightning storms.
+- Animated characters whose feet follow the ground, with hit reactions and
+  deaths.
+- Particle fire, smoke and gunfire effects.
+- Sound placed around you, with music that rises with the danger.
+- Zombies that hunt by sight and sound.
+- Photo mode and sound captions.
+- Five graphics presets, from Low to Cinematic.
 
-The version from before this upgrade is kept next door in
-play-kindling-original, if you want to compare.
+Everything from before is still here: night raids on the hearth,
+destructible walls, survivors with real jobs, a workshop, events with
+consequences, saves (Continue from the title screen), a radio-mast ending,
+three difficulties, gamepad and full touch controls. Press "How to play" on
+the title screen for the loop and keys.
+
+If the game runs slowly, open Settings > Graphics and pick Low or Medium.
+"Performance overlay" on the same tab shows the frame rate.
 
 
 What this folder is

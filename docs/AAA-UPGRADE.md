@@ -216,5 +216,153 @@ engine reduced to orchestration where it is touched.
 11. **QA** — typecheck, lint, production build, scripted browser passes on
     desktop and phone viewports, draw-call budget per preset.
 
-Progress against this list is recorded at the end of the file once each stage
-is verified.
+Progress against this list is recorded in the next section.
+
+---
+
+## Results
+
+Everything below is in the code and was exercised in a browser in this pass.
+"Verified" means the game was driven by scripts in headless Chromium and the
+frames were inspected, unless a line says otherwise. Code grew from ≈7,900 to
+≈17,500 lines across `src/game/` and the HUD.
+
+### What shipped
+
+1. **Rendering** (`gfx/post.ts`, `gfx/sky.ts`, `gfx/atmosphere.ts`). The pipeline:
+   - HDR scene target.
+   - Ambient occlusion from the depth buffer.
+   - Bloom with a mip chain.
+   - Crepuscular rays.
+   - Eye adaptation.
+   - Depth of field, camera motion blur.
+   - AgX tone mapping with grading in display space.
+   - Vignette, grain, chromatic aberration.
+   - FXAA plus sharpening.
+   - Dynamic resolution: drops when a frame takes over 21 ms, recovers under 15.5 ms, never below 55%.
+
+   The sun and moon follow a real solar path. The sky is re-captured into the
+   environment map as the time of day changes, so reflections and ambient
+   light follow dawn, dusk and storms. Fog is height-based and picks up
+   sunlight. The shadow camera is texel-snapped, so shadows don't shimmer as
+   the player moves.
+2. **Materials** (`gfx/texgen.ts`). Twenty-one PBR texture sets (albedo,
+   normal, roughness, AO, height or metalness) are generated on the GPU at
+   start-up, sized by preset.
+   - The terrain blends four layers by height.
+   - Rain darkens and glosses every outdoor surface and pools in puddles.
+3. **Environment** (`gfx/terrain.ts`, `gfx/kit.ts`, `gfx/foliage.ts`, `gfx/water.ts`, `gfx/weather.ts`):
+   - A 470 m heightfield valley with roads, building lots, a river and a lake, plus distant hills out to 1.4 km.
+   - Buildings assembled from a kit (frames, siding, roofs, porches, windows) and storytelling props.
+   - Chunked instanced trees with near and far LOD; GPU grass. Both sway in the wind.
+   - Water with depth colour and shore foam.
+   - GPU rain, lightning and thunder.
+4. **Characters** (`anim/body.ts`, `anim/rig.ts`). Procedural skinned bodies with
+   shared geometry:
+   - Two-bone IK plants the feet on the terrain and puts the hands on the weapon.
+   - Procedural gaits for each zombie type.
+   - Hit reactions, attacks and procedural deaths; bodies linger as corpses.
+5. **VFX** (`gfx/particles.ts`). Pooled billboard particles in two draw calls:
+   - Fire, smoke, embers, chimney smoke, exhaust.
+   - Muzzle blasts and tracers.
+   - Blood, dust, impact sparks, splinters, acid.
+   - Fireflies.
+   - Ground decals.
+6. **Camera.**
+   - Collision against walls.
+   - Trauma-based shake, recoil kick with recovery.
+   - Head bob, dynamic FOV.
+   - Death orbit; letterbox for story beats.
+7. **Audio** (`audio.ts`). Every sound is synthesised:
+   - Sounds are placed in 3D with HRTF.
+   - Walls muffle what they block.
+   - Reverb follows the surroundings.
+   - Weapons are layered.
+   - Zombies have formant voices.
+   - Music is generative and follows threat and tension.
+   - On-screen captions for important sounds.
+8. **AI** (`engine.ts`, `ai/nav.ts`).
+   - Zombies only notice what they can see or hear.
+   - They investigate the last noise and search before giving up.
+   - Raids path to the hearth on a flow field that treats player walls as
+     costly rather than solid, so a closed ring is breached at its weakest point.
+   - Bullets stop at walls; headshots deal ×2.2 (×1.25 against armoured zombies).
+9. **UI/UX** (`components/game/*`):
+   - Staged loading screen with progress.
+   - Settings tabs for graphics (five presets plus per-feature options), controls, audio and accessibility (reduced motion, captions, larger text).
+   - Optional performance readout.
+   - Photo mode with a free orbit camera and image export.
+10. **Performance:**
+    - Shared character geometry.
+    - Chunked instancing with per-chunk culling.
+    - Pooled lights.
+    - Half-rate animation for distant zombies.
+    - Dynamic resolution.
+    - Shaders are compiled during loading. Counting `linkProgram` calls shows
+      78 programs built while loading, 5 on the title screen (10 on Ultra)
+      and none afterwards, through starting a game, every zombie type,
+      storms at night, gunfire and photo mode. Before this fix, starting a
+      game compiled 54 programs and the first zombies compiled 4 more.
+    - Three fixes made that true:
+      - **Constant light count.** Pooled lamp and fire lights stay in the
+        scene at zero intensity instead of being hidden. three.js recompiles
+        every lit shader whenever the number of lights changes, which used to
+        happen at dusk and while walking between lit buildings.
+      - **Correct target.** The loading compile now runs against the HDR target
+        the world actually draws into. Before, 34 of the programs it built were
+        variants for screen output that the game never used.
+      - **Warm-up.** Every post-processing pass, and one zombie of each type,
+        are compiled during loading.
+    - The terrain no longer casts shadows, since the valley floor only needs to receive them.
+    - Characters lost about 30% of their triangles with no visible change at play distance.
+
+### Measured cost per preset
+
+Exact draw calls and triangles per frame, all passes included (shadow maps,
+colour, post). Measured at noon at the homestead, then again with 30 zombies on
+screen.
+
+| Preset | Homestead draws | Homestead triangles | Raid draws | Raid triangles |
+| --- | ---: | ---: | ---: | ---: |
+| Low | 277 | 0.70 M | 449 | 0.89 M |
+| Medium | 368 | 1.17 M | 712 | 1.55 M |
+| High | 371 | 1.17 M | 715 | 1.55 M |
+| Ultra | 737 | 3.06 M | 1,321 | 3.71 M |
+| Cinematic | 740 | 3.06 M | 1,324 | 3.71 M |
+
+Effect of the final optimisation:
+
+| Scene | Before | After |
+| --- | ---: | ---: |
+| Ultra, homestead | 4.37 M | 3.06 M |
+| Ultra, raid | 5.28 M | 3.71 M |
+| High, raid | 1.90 M | 1.55 M |
+| Low, raid | 0.97 M | 0.89 M |
+
+Against the original baseline of 201 draw calls and 47.6k triangles, the scene
+now carries far more geometry. Most of it is the terrain, the grass and
+foliage, and the detailed buildings.
+
+The client bundle is 1.35 MB of JavaScript (392 KB gzipped). Nothing else is
+downloaded: textures, meshes and sounds are all generated on the device.
+
+### Not verified, and known limits
+
+- **Frame rate on real hardware.** All measurements ran on software rendering
+  (SwiftShader), where Low reaches about 20 fps at 1024×576 and higher presets
+  take seconds per frame. Draw-call and triangle counts are exact, but real
+  GPU frame times were not measured, and the dynamic-resolution thresholds have
+  not been tuned on real devices.
+- **Phones.** Layout was checked at iPhone 13 size. Touch devices start on
+  Low, or Medium with 6 GB of RAM and 8 cores. Performance on a real phone was
+  not measured.
+- **Gamepad.** The original game's controller support (`input.ts`) is kept but
+  was not tested with a physical controller.
+- **Audio** was checked for errors only. A headless browser can't listen, so
+  the mix has not been balanced by ear.
+- **Full campaign.** The eight objectives through the radio ending were not
+  played start to finish in this pass. Raids, weather, day and night, combat,
+  photo mode and menus were exercised with scripted scenarios.
+- The engine-level substitutions in the table near the top of this file still
+  apply. No real-time GI, screen-space reflections, volumetric froxels or
+  motion capture are possible within this stack.
