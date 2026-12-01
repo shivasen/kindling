@@ -366,3 +366,92 @@ downloaded: textures, meshes and sounds are all generated on the device.
 - The engine-level substitutions in the table near the top of this file still
   apply. No real-time GI, screen-space reflections, volumetric froxels or
   motion capture are possible within this stack.
+
+---
+
+## Second pass: assets and look
+
+This pass answered "the player, NPCs, buildings, vehicles and weapons look low
+quality, and the graphics still look poor". Everything is still generated in
+code; no downloaded models or textures.
+
+### What changed
+
+- **Sculpted characters** (`anim/sdf.ts`, `anim/body.ts`). Bodies are modelled as
+  signed-distance sculptures and meshed with surface nets, then skinned to the
+  existing 18-bone skeleton, so every animation still works.
+  - Shapes: anatomical torso, shoulders and limbs; hands with jointed fingers
+    (a relaxed grip for humans, claws for zombies); boots with soles; layered
+    clothing (jackets with collars and pockets, tucked shirts, belts with
+    buckles, trousers).
+  - Faces: jaw, cheeks, brow ridge, nose, lips, ears, eyelids, eyeballs with
+    irises, and eyebrows. Zombies get sunken sockets, hollow cheeks and open
+    mouths.
+  - Headwear and gear: hair, beanies, caps, hoods and helmets; backpacks with
+    straps and a bedroll; armour plates.
+  - Skin weights come from the shapes each vertex sits on, so joints bend
+    smoothly.
+  - Arms, legs and torso are meshed separately so they never fuse when limbs
+    move, and clothing seams hide where they meet.
+  - Each body has a near model and a far model; characters beyond 8–24 m
+    (by preset) use the far one.
+  - Bodies are built in a Web Worker while the world loads. Hands, boots and
+    faces are shared between templates.
+  - On Low, the far model is used everywhere.
+- **Cars** (`gfx/vehicles.ts`). Sculpted sedan and van bodies:
+  - Wheel arches, sloped hood and trunk, a cabin with tapered sides.
+  - Glass with A/B/C pillars, headlights, taillights, grille, bumpers, mirrors,
+    door handles and plates.
+  - Wheels with rounded tyres and spoked rims.
+  - Wrecks have rusted bodies, a flat tyre and broken windows.
+  - Each car is a three-level LOD object instead of being merged into the
+    world, so distant and off-screen cars cost almost nothing.
+  - The paint texture now shows small chips instead of large primer and rust
+    blotches.
+- **Weapons** (`gfx/weapons.ts`). Sculpted pistol, rifle and shotgun, plus a
+  knife:
+  - Pistol: slide serrations, ejection port, sights and a stippled grip.
+  - Rifle: top rail, vented handguard, flash hider and curved magazine.
+  - Shotgun: vent rib and a grooved wooden pump.
+  - Knife: bevelled blade.
+  - Each weapon is one mesh per material.
+- **Buildings** (`gfx/kit.ts`).
+  - Real lap siding and board-and-batten geometry, cut around every window
+    and door.
+  - Curtains in most windows instead of black rectangles.
+  - Stepped shingle courses on pitched roofs.
+  - Less peeled paint on siding.
+- **Look.**
+  - Tone mapping: AgX now applies its contrast and saturation look, removing
+    the grey, washed-out cast.
+  - Fog: clear-day density is halved, so the foreground is clean while
+    distance keeps its depth.
+  - Lens effects: less film grain and vignette.
+  - Asphalt: less speckled.
+  - Skin: tones less orange.
+
+### Measured cost
+
+Draw calls and triangles per frame, all passes, same scenes as above.
+
+| Preset | Homestead | Raid (30 zombies) |
+| --- | ---: | ---: |
+| Low | 268 / 0.73 M | 470 / 0.84 M |
+| Medium | 361 / 1.25 M | 765 / 1.48 M |
+| High | 368 / 1.26 M | 772 / 1.49 M |
+| Ultra | 746 / 3.31 M | 1,432 / 3.69 M |
+
+Against the first pass, triangles are within about 8% either way. Near
+characters cost more, but most zombies in a raid now draw their far model, and
+cars beyond 26 m drop to a few thousand triangles. Shader compilation is still
+complete before play: 78 programs while loading, 5 on the title screen, none
+afterwards.
+
+### Limits
+
+- The near character models are about 20–30k triangles. They are only used
+  close to the camera.
+- Fingers are posed in one relaxed grip rather than animated per weapon.
+- Hand placement on weapons uses the existing grip points.
+- As before, real-GPU frame rates were not measured here.
+
