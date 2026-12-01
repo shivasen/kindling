@@ -445,10 +445,10 @@ export class Character {
     const hips = this.lp[B.hips]!;
     hips.y = BIND[B.hips]![1] - crouch - bob * (0.5 + 0.5 * Math.cos(P * 2)) + Math.sin(this.t * 1.6) * 0.004 * (1 - gait);
     hips.x = Math.sin(P) * (k === "brute" ? 0.05 : 0.025) * gait + Math.sin(this.t * 0.4) * 0.01 * (1 - gait);
-    let hipYaw = Math.sin(P) * 0.12 * gait;
+    const hipYaw = Math.sin(P) * 0.12 * gait;
     let lean = (0.08 + run * 0.3) * gait;
     let spinePitch = 0;
-    let chestYaw = -hipYaw * 0.9;
+    const chestYaw = -hipYaw * 0.9;
     let chestRoll = 0;
     let neckRoll = 0;
     if (zombie) {

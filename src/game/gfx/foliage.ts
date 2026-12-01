@@ -269,6 +269,7 @@ export class Foliage {
   private pm = new THREE.Matrix4();
   private sphere = new THREE.Sphere();
   private density: number;
+  private gen: TexGen;
 
   constructor(
     private terrain: Terrain,
@@ -278,6 +279,7 @@ export class Foliage {
     blocked: (x: number, z: number) => boolean,
   ) {
     this.density = density;
+    this.gen = gen;
     const rnd = rand(seed ^ 0x51ed27);
     const insts: Inst[] = [];
     const scale = [0.55, 0.75, 1, 1.25][density]!;
@@ -456,6 +458,21 @@ export class Foliage {
     this.grass.receiveShadow = true;
     this.grass.castShadow = false;
     this.group.add(this.grass);
+  }
+
+  /** Change grass density live (trees keep their placement). */
+  setGrass(density: 0 | 1 | 2 | 3): void {
+    if (density === this.density) return;
+    this.density = density;
+    if (this.grass) {
+      this.group.remove(this.grass);
+      this.grass.geometry.dispose();
+      this.grassMat?.dispose();
+      this.grass = null;
+      this.grassMat = null;
+      this.grassU = null;
+    }
+    if (density > 0) this.buildGrass(this.gen, density);
   }
 
   /** Per frame: chunk culling + LOD, grass follows the camera. */

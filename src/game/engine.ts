@@ -409,14 +409,16 @@ export class Game {
     progress(0.28, "Raising the hills");
     await pause();
     this.terrain = new Terrain(this.texgen);
-    this.terrain.mesh.castShadow = this.settings.gfx.shadows >= 2;
+    // The valley floor only receives shadows: casting it would redraw ~190k triangles per shadow pass.
+    this.terrain.mesh.castShadow = false;
     this.scene.add(this.terrain.mesh);
     progress(0.48, "Building the valley");
     await pause();
     this.world = buildWorld(this.scene, this.seed, this.worldCtx());
+    // Pooled lights stay visible and idle at zero intensity. Hiding one changes the scene's
+    // light count, and three.js recompiles every lit shader for each new count.
     for (let i = 0; i < 4; i++) {
       const pl = new THREE.PointLight(0xffc27a, 0, 18, 1.8);
-      pl.visible = false;
       this.scene.add(pl);
       this.lightPool.push(pl);
     }
@@ -476,9 +478,18 @@ export class Game {
     this.applySettings(this.settings);
     this.fit();
     window.addEventListener("resize", this.onResize);
+    // One of each zombie type waits in the pool so its shaders compile now rather than on
+    // the first spawn. Their materials are cached, so the programs outlive these bodies.
+    for (const kind of Object.keys(ZDEFS) as ZombieKind[]) {
+      const z = makeZombie(kind);
+      this.scene.add(z.group);
+      this.zombies.push(z);
+    }
     progress(0.84, "Compiling shaders");
     await pause();
     try {
+      // Programs depend on the target they draw into, and the world draws into the HDR target.
+      this.renderer.setRenderTarget(this.post.sceneTarget);
       // Parallel compile where the GPU supports it; otherwise compile up front synchronously.
       if (this.renderer.extensions.has("KHR_parallel_shader_compile")) {
         await this.renderer.compileAsync(this.scene, this.camera);
@@ -487,8 +498,11 @@ export class Game {
         this.renderer.compile(this.scene, this.camera);
         this.renderer.compile(this.skySys.scene, this.skySys.camera);
       }
+      this.renderer.setRenderTarget(null);
+      this.post.compile();
     } catch {
       /* compiled lazily on first draw instead */
+      this.renderer.setRenderTarget(null);
     }
     progress(1, "Ready");
     this.booted = true;
@@ -608,6 +622,7 @@ export class Game {
     }
     this.fireLight.castShadow = g.fireShadows;
     this.rain?.setCount([2500, 4500, 7000, 9000][g.foliage] ?? 6000);
+    this.world?.foliage.setGrass(g.foliage);
     this.camera.fov = s.fov;
     this.camera.updateProjectionMatrix();
     this.audio.setVolume(s.volume, s.musicVolume);
@@ -3525,12 +3540,11 @@ export class Game {
     this.lightPool.forEach((pl, k) => {
       const src = pl.userData.src as (typeof lights)[number] | null;
       if (!src) {
-        pl.visible = false;
+        pl.intensity = 0;
         return;
       }
       const isFire = src.flicker > 0.2;
       const on = isFire ? 1 : THREE.MathUtils.smoothstep(night, 0.25, 0.7);
-      pl.visible = on > 0.01;
       pl.position.copy(src.pos);
       pl.color.setHex(src.color);
       pl.distance = src.range;

@@ -82,7 +82,7 @@ type Part = { geo: THREE.BufferGeometry; slot: Slot; bone: number; blend?: { par
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
 /** Tapered capsule from a (top) to b (bottom) with radii ra, rb. */
-function limb(a: THREE.Vector3, b: THREE.Vector3, ra: number, rb: number, seg = 10, rings = 6): THREE.BufferGeometry {
+function limb(a: THREE.Vector3, b: THREE.Vector3, ra: number, rb: number, seg = 8, rings = 3): THREE.BufferGeometry {
   const len = a.distanceTo(b);
   const pts: THREE.Vector2[] = [];
   // Bottom cap (south pole up to the equator), then the top cap: y increases monotonically.
@@ -110,7 +110,7 @@ function lathe(profile: [number, number][], seg: number, sx = 1, sz = 1): THREE.
   return g;
 }
 
-function sphere(r: number, x: number, y: number, z: number, sx = 1, sy = 1, sz = 1, ws = 14, hs = 10): THREE.BufferGeometry {
+function sphere(r: number, x: number, y: number, z: number, sx = 1, sy = 1, sz = 1, ws = 10, hs = 7): THREE.BufferGeometry {
   const g = new THREE.SphereGeometry(r, ws, hs);
   g.scale(sx, sy, sz);
   g.translate(x, y, z);
@@ -182,7 +182,7 @@ export function buildBody(spec: BodySpec): THREE.BufferGeometry {
       [0.145 * k, 1.03],
       [0.0, 1.04],
     ],
-    16,
+    12,
     1.12,
     0.8,
   );
@@ -199,7 +199,7 @@ export function buildBody(spec: BodySpec): THREE.BufferGeometry {
       [0.07, 1.51],
       [0.0, 1.52],
     ],
-    18,
+    14,
     1.18,
     0.74,
   );
@@ -243,9 +243,9 @@ export function buildBody(spec: BodySpec): THREE.BufferGeometry {
   }
 
   // ── Neck and head ──
-  add(limb(V(0, 1.6, 0.0), V(0, 1.47, 0.0), 0.048, 0.055, 10, 3), SLOT.skin, B.neck, { parent: B.chest, joint: V(0, 1.49, 0), axis: V(0, 1, 0), len: 0.06 }, 0.3);
-  add(sphere(0.105, 0, 1.69, 0.005, 0.9, 1.07, 1.0, 18, 14), SLOT.skin, B.head, undefined, 0.3);
-  add(sphere(0.074, 0, 1.628, -0.03, 1.0, 0.78, 1.05, 14, 10), SLOT.skin, B.head, undefined, 0.3);
+  add(limb(V(0, 1.6, 0.0), V(0, 1.47, 0.0), 0.048, 0.055, 8, 2), SLOT.skin, B.neck, { parent: B.chest, joint: V(0, 1.49, 0), axis: V(0, 1, 0), len: 0.06 }, 0.3);
+  add(sphere(0.105, 0, 1.69, 0.005, 0.9, 1.07, 1.0, 14, 10), SLOT.skin, B.head, undefined, 0.3);
+  add(sphere(0.074, 0, 1.628, -0.03, 1.0, 0.78, 1.05, 10, 7), SLOT.skin, B.head, undefined, 0.3);
   const nose = new THREE.ConeGeometry(0.016, 0.04, 6);
   nose.rotateX(-Math.PI / 2 - 0.35);
   nose.translate(0, 1.672, -0.112);
@@ -298,8 +298,8 @@ export function buildBody(spec: BodySpec): THREE.BufferGeometry {
     add(sphere(0.068 * k, sh.x * 0.98, sh.y - 0.005, sh.z, 1, 0.95, 1), topSlot, arm, blendAt(B.chest, arm, 0.08));
     add(limb(sh, el, 0.058 * k, 0.047 * k), topSlot, arm, blendAt(B.chest, arm, 0.1));
     const sleeveEnd = spec.bareArms ? el.clone().lerp(wr, 0.12) : el.clone().lerp(wr, 0.8);
-    add(limb(el, sleeveEnd, 0.047 * k, 0.042 * k, 10, 4), topSlot, fore, blendAt(arm, fore, 0.08));
-    add(limb(el.clone().lerp(wr, 0.05), wr, 0.043 * k, 0.034 * k, 10, 4), SLOT.skin, fore, blendAt(arm, fore, 0.08), 0.3);
+    add(limb(el, sleeveEnd, 0.047 * k, 0.042 * k, 8, 2), topSlot, fore, blendAt(arm, fore, 0.08));
+    add(limb(el.clone().lerp(wr, 0.05), wr, 0.043 * k, 0.034 * k, 8, 2), SLOT.skin, fore, blendAt(arm, fore, 0.08), 0.3);
     // Hand: palm, fingers as a mitt, thumb.
     add(rbox(0.07, 0.085, 0.032, 0.014, wr.x + side * 0.004, wr.y - 0.05, wr.z - 0.004), SLOT.skin, hand, undefined, 0.2);
     add(rbox(0.066, 0.06, 0.026, 0.012, wr.x + side * 0.004, wr.y - 0.115, wr.z - 0.01), SLOT.skin, hand, undefined, 0.2);
@@ -314,11 +314,11 @@ export function buildBody(spec: BodySpec): THREE.BufferGeometry {
     const hp = V(...BIND[th]!);
     const kn = V(...BIND[sn]!);
     const an = V(...BIND[ft]!);
-    add(limb(hp.clone().add(V(0, 0.03, 0)), kn, 0.093 * k, 0.064 * k, 12, 6), SLOT.bottom, th, blendAt(B.hips, th, 0.1));
+    add(limb(hp.clone().add(V(0, 0.03, 0)), kn, 0.093 * k, 0.064 * k, 10, 4), SLOT.bottom, th, blendAt(B.hips, th, 0.1));
     add(sphere(0.06 * k, kn.x, kn.y, kn.z - 0.012, 1, 1.1, 1), SLOT.bottom, sn, blendAt(th, sn, 0.07));
-    add(limb(kn, an.clone().add(V(0, 0.12, 0)), 0.062 * k, 0.047 * k, 12, 6), SLOT.bottom, sn, blendAt(th, sn, 0.08));
+    add(limb(kn, an.clone().add(V(0, 0.12, 0)), 0.062 * k, 0.047 * k, 10, 4), SLOT.bottom, sn, blendAt(th, sn, 0.08));
     // Boot.
-    add(limb(an.clone().add(V(0, 0.2, 0.0)), an.clone().add(V(0, 0.02, 0)), 0.052, 0.055, 10, 3), SLOT.dark, sn);
+    add(limb(an.clone().add(V(0, 0.2, 0.0)), an.clone().add(V(0, 0.02, 0)), 0.052, 0.055, 8, 2), SLOT.dark, sn);
     add(rbox(0.105, 0.085, 0.255, 0.03, an.x, an.y - 0.04, an.z - 0.055), SLOT.dark, ft, undefined, 0.3);
     add(rbox(0.115, 0.025, 0.27, 0.01, an.x, an.y - 0.075, an.z - 0.055), SLOT.dark, ft, undefined, 0.3);
   }

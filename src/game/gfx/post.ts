@@ -842,6 +842,44 @@ export class PostFX {
     }
   }
 
+  /** The HDR target the world is drawn into. Shader programs depend on their target. */
+  get sceneTarget(): THREE.WebGLRenderTarget {
+    return this.sceneRT;
+  }
+
+  /** Compile every pass's shader during loading, each for the kind of target it draws into. */
+  compile(): void {
+    const r = this.renderer;
+    if (!this.hdrA) return;
+    const prev = r.getRenderTarget();
+    const offscreen = [
+      this.mSAO,
+      this.mAOBlur,
+      this.mBloomPre,
+      this.mDown,
+      this.mUp,
+      this.mGodMask,
+      this.mGodBlur,
+      this.mLum,
+      this.mLumDown,
+      this.mAdapt,
+      this.mCombine,
+      this.mDOF,
+      this.mMB,
+      this.mGrade,
+      this.mGradeC,
+    ];
+    r.setRenderTarget(this.hdrA);
+    for (const m of offscreen) {
+      this.quad.material = m;
+      r.compile(this.quad, this.ortho);
+    }
+    r.setRenderTarget(null);
+    this.quad.material = this.mOut;
+    r.compile(this.quad, this.ortho);
+    r.setRenderTarget(prev);
+  }
+
   private pass(mat: THREE.Material, target: RT | null): void {
     this.quad.material = mat;
     this.renderer.setRenderTarget(target);
