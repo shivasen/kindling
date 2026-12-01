@@ -38,14 +38,6 @@ export function PlayHud({ hud }: { hud: HudState }) {
       {hud.dmgT > 0 && <DamageArc dir={hud.dmgDir} t={hud.dmgT} />}
 
       <Toasts hud={hud} />
-      {hud.caption && (
-        <div
-          role="status"
-          className="pointer-events-none absolute bottom-[12rem] left-1/2 -translate-x-1/2 whitespace-nowrap rounded-xs bg-bg/80 px-3 py-1.5 font-display text-sm tracking-wide text-fg sm:bottom-40"
-        >
-          {hud.caption}
-        </div>
-      )}
       {hud.interact && hud.phase !== "build" && (
         <div className="pointer-events-none absolute bottom-[8.5rem] left-1/2 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-sm border border-border bg-bg/75 px-3 py-2 backdrop-blur-sm sm:bottom-28">
           {hud.interactKey && !hud.coarse && <Kbd className="text-accent">{hud.interactKey}</Kbd>}
@@ -179,7 +171,7 @@ function TopRight({ hud }: { hud: HudState }) {
 
 function TopCenter({ hud }: { hud: HudState }) {
   return (
-    <div className="pointer-events-none absolute left-1/2 top-3 flex w-[min(36rem,calc(100vw-20rem))] -translate-x-1/2 flex-col items-center gap-2 max-sm:top-auto max-sm:bottom-[13.5rem] max-sm:w-[calc(100vw-1.5rem)] sm:top-6">
+    <div className="pointer-events-none absolute left-1/2 top-3 flex w-[min(36rem,calc(100vw-20rem))] -translate-x-1/2 flex-col items-center gap-2 max-sm:top-[13rem] max-sm:w-[calc(100vw-9rem)] sm:top-6">
       <div className="flex flex-wrap justify-center gap-1 max-sm:hidden">
         {RES_ORDER.map((k) => {
           const Icon = RES_ICON[k];
@@ -305,7 +297,13 @@ function DamageArc({ dir, t }: { dir: number; t: number }) {
 
 function Toasts({ hud }: { hud: HudState }) {
   return (
-    <div className="pointer-events-none absolute bottom-[11.5rem] left-1/2 flex w-[min(30rem,calc(100vw-1.5rem))] -translate-x-1/2 flex-col items-center gap-1.5 sm:bottom-40">
+    <div
+      className={cx(
+        "pointer-events-none absolute bottom-[11.5rem] left-1/2 flex -translate-x-1/2 flex-col items-center gap-1.5 sm:bottom-40",
+        // Touch layouts keep a column of buttons on the right edge; stay clear of it.
+        hud.coarse ? "w-[min(30rem,calc(100vw-9rem))]" : "w-[min(30rem,calc(100vw-1.5rem))]",
+      )}
+    >
       {hud.toasts.map((t) => (
         <p
           key={t.id}
@@ -320,6 +318,12 @@ function Toasts({ hud }: { hud: HudState }) {
           {t.text}
         </p>
       ))}
+      {/* Sound captions sit under the message stack so the two never overlap. */}
+      {hud.caption && (
+        <p role="status" className="max-w-full rounded-xs bg-bg/80 px-3 py-1.5 text-center font-display text-sm tracking-wide text-fg">
+          {hud.caption}
+        </p>
+      )}
     </div>
   );
 }
@@ -441,7 +445,12 @@ function PhotoHint({ coarse }: { coarse: boolean }) {
 export function PerfOverlay({ perf }: { perf: HudState["perf"] }) {
   return (
     <div className="pointer-events-none absolute left-1/2 top-0.5 z-50 -translate-x-1/2 whitespace-nowrap rounded-xs bg-black/60 px-2 py-0.5 font-mono text-[10px] leading-4 text-white/90">
-      {perf.fps} fps · {perf.ms} ms · {perf.res} ({Math.round(perf.scale * 100)}%) · {perf.draws} draws · {(perf.tris / 1000).toFixed(0)}k tris
+      {perf.fps} fps · {perf.ms} ms
+      {/* Phones only have room between the clock and the minimap for the frame rate. */}
+      <span className="max-sm:hidden">
+        {" "}
+        · {perf.res} ({Math.round(perf.scale * 100)}%) · {perf.draws} draws · {(perf.tris / 1000).toFixed(0)}k tris
+      </span>
     </div>
   );
 }
